@@ -47,7 +47,7 @@ DROPIN_DIRS = (
     Path("/usr/lib/systemd/system/wmr-bridge.service.d"),
 )
 DEFAULT_ENV_FILE = Path("/etc/wmr-bridge/wmr-bridge.env")
-FORBIDDEN_FLAGS = ("--no-ble", "--ble-allow-serial", "--no-ble-load-cuts")
+FORBIDDEN_FLAGS = ("--no-ble", "--no-ble-load-cuts")
 
 MAC_COLON_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")
 MAC_DASH_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}\b")

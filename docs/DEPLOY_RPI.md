@@ -15,10 +15,11 @@ config survive updates.
 ## 0. Bench checklist (Raspberry Pi 3B+)
 
 - [ ] Flash Raspberry Pi OS Lite **64-bit**.
-- [ ] On onboard `BCM4345C0` (`hci_uart`), `wmr-bridge` enables Option C BLE
-      load cuts by default (`MTU <= 247`, `<= 4` records/PDU, strict batch
-      spacing, `50 Hz/hand` `FF14` decimation, `0x2A4D` paused while `FF1x`
-      streams). To run TCP-only instead, add `WMR_BRIDGE_ARGS="--no-ble"` to
+- [ ] On onboard `BCM4345C0` (`hci_uart`), `wmr-bridge` disables BLE GATT at
+      startup and runs TCP-only by default so Classic BT HID stays stable.
+      To opt in to Option C BLE fallback (`MTU <= 247`, `<= 4` records/PDU,
+      strict batch spacing, `50 Hz/hand` `FF14` decimation, `0x2A4D` paused
+      while `FF1x` streams), add `WMR_BRIDGE_ARGS="--ble-allow-serial"` to
       `/etc/wmr-bridge/wmr-bridge.env`.
 - [ ] Use a 5 V / 2.5 A micro-USB supply; `vcgencmd get_throttled` prints
       `throttled=0x0`.
@@ -45,13 +46,15 @@ Pi 4/5 data.
 
 - Pi 3B+, Pi 4 Model B or Pi 5. Pi 4/5 are the reference targets.
   Stock Pi OS carries the onboard Wi-Fi and Bluetooth firmware. Because the
-  onboard `BCM4345C0` (`hci_uart`) Bluetooth chip is unstable under
-  unthrottled `MTU 517`, `11.25 ms`, `200 Hz` `FF14` BLE load, `wmr-bridge`
-  enables Option C BLE load cuts by default on `hci_uart` and `serial`
-  adapters (`MTU <= 247`, `<= 4` records per `FF14` PDU, strict batch spacing,
-  `50 Hz/hand` `FF14` decimation, `0x2A4D` paused while `FF1x` streams). TCP
-  stays unthrottled at `200 Hz`. Add `WMR_BRIDGE_ARGS="--no-ble"` in
-  `/etc/wmr-bridge/wmr-bridge.env` to disable BLE GATT and run TCP-only.
+  onboard `BCM4345C0` (`hci_uart`) Bluetooth chip wedges under simultaneous
+  Classic BT HID and BLE GATT even with Option C load cuts, `wmr-bridge` runs
+  TCP-only by default on `hci_uart` and `serial` adapters (and when the adapter
+  is absent from sysfs), keeping TCP unthrottled at `200 Hz`. Pass
+  `WMR_BRIDGE_ARGS="--ble-allow-serial"` in `/etc/wmr-bridge/wmr-bridge.env` to
+  opt in to BLE GATT with Option C load cuts (`MTU <= 247`, `<= 4` records per
+  `FF14` PDU, strict batch spacing, `50 Hz/hand` `FF14` decimation, `0x2A4D`
+  paused while `FF1x` streams). Use `--no-ble` to disable BLE GATT on all
+  adapters (including USB dongles).
 - MicroSD card (8 GB+) and reader.
 - Correct supply: 5 V / 2.5 A micro-USB for 3B+, 5 V / 3 A USB-C for Pi 4,
   official supply for Pi 5.
