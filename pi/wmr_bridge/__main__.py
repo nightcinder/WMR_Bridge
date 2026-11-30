@@ -805,6 +805,41 @@ def _print_status(
     return 0 if status.adapter is not None else 1
 
 
+def _build_ble_snapshot(
+    *,
+    ble_enabled: bool,
+    ble: Any,
+    ble_startup_suppressed: bool,
+    ble_load_cuts: bool,
+    state_dir: Path | None,
+) -> dict[str, Any]:
+    app = getattr(ble, "app", None)
+    if not ble_enabled:
+        mode = "--no-ble"
+    elif ble is None:
+        mode = (
+            "suppressed"
+            if (ble_startup_suppressed or is_recovery_suppressed(state_dir))
+            else "degraded"
+        )
+    elif getattr(ble, "degraded", False):
+        mode = "degraded"
+    elif is_recovery_suppressed(state_dir):
+        mode = "suppressed"
+    elif app is not None and not getattr(app, "stream_enabled", True):
+        mode = "provisioning-only"
+    else:
+        mode = "active"
+    return {
+        "mode": mode,
+        "load_cuts": bool(ble_load_cuts),
+        "mtu": app.mtu if app is not None else DEFAULT_MTU,
+        "subscribed": sorted(app.subscribed) if app is not None else [],
+        "decimated": app.decimated if app is not None else 0,
+        "ble_dropped": app.dropped_records if app is not None else 0,
+    }
+
+
 async def _run(args: argparse.Namespace) -> int:
     _validate_idle_timeouts(args)
     token = _read_token(args)
@@ -998,31 +1033,13 @@ async def _run(args: argparse.Namespace) -> int:
                 bridge.pairing_handler = _pairing_control
 
     def _ble_snapshot() -> dict[str, Any]:
-        app = getattr(ble, "app", None)
-        if not args.ble:
-            mode = "--no-ble"
-        elif ble is None:
-            mode = (
-                "suppressed"
-                if (ble_startup_suppressed or is_recovery_suppressed(state_dir))
-                else "degraded"
-            )
-        elif getattr(ble, "degraded", False):
-            mode = "degraded"
-        elif is_recovery_suppressed(state_dir):
-            mode = "suppressed"
-        elif app is not None and not getattr(app, "stream_enabled", True):
-            mode = "provisioning-only"
-        else:
-            mode = "active"
-        return {
-            "mode": mode,
-            "load_cuts": bool(ble_load_cuts),
-            "mtu": app.mtu if app is not None else DEFAULT_MTU,
-            "subscribed": sorted(app.subscribed) if app is not None else [],
-            "decimated": app.decimated if app is not None else 0,
-            "ble_dropped": app.dropped_records if app is not None else 0,
-        }
+        return _build_ble_snapshot(
+            ble_enabled=args.ble,
+            ble=ble,
+            ble_startup_suppressed=ble_startup_suppressed,
+            ble_load_cuts=ble_load_cuts,
+            state_dir=state_dir,
+        )
 
     write_ble_status(_ble_snapshot(), state_dir)
 

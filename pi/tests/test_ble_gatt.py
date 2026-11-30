@@ -1298,6 +1298,24 @@ class PropertiesChangedTests(unittest.TestCase):
             [True, False],
         )
 
+    def test_start_notify_rejects_stream_uuids_when_provisioning_only(self) -> None:
+        from dbus_next import DBusError
+
+        app = _application(stream_enabled=False)
+        interfaces = build_dbus_interfaces(app)
+        for uuid in (FF11_RAW, FF14_BATCHED, HID_REPORT):
+            spec = CHARACTERISTIC_BY_UUID[uuid]
+            characteristic = interfaces["Characteristic"](spec)
+            with self.assertRaises(DBusError) as ctx:
+                characteristic.StartNotify()
+            self.assertEqual(ctx.exception.type, "org.bluez.Error.NotSupported")
+
+        echo_spec = CHARACTERISTIC_BY_UUID[FF15_ECHO]
+        echo_char = interfaces["Characteristic"](echo_spec)
+        self.bus.export(characteristic_path(echo_spec.uuid), echo_char)
+        echo_char.StartNotify()
+        self.assertIn(FF15_ECHO, app.subscribed)
+
 
 @unittest.skipUnless(HAS_DBUS_NEXT, "python3-dbus-next is not installed")
 class ManagedObjectsTests(unittest.TestCase):

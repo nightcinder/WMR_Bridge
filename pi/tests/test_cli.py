@@ -1138,6 +1138,49 @@ class BleStatusPersistenceTests(unittest.TestCase):
                 any("BLE peripheral: mode=suppressed" in line for line in lines)
             )
 
+    def test_provisioning_only_snapshot_and_suppression_override(self) -> None:
+        import json
+        from types import SimpleNamespace
+        from wmr_bridge.__main__ import _build_ble_snapshot
+        from wmr_bridge.ble_gatt import GattApplication, read_ble_status, write_ble_status
+        from wmr_bridge.bridge import Bridge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            boot_id = state_dir / "boot_id"
+            boot_id.write_text("boot-prov\n", encoding="utf-8")
+
+            app_prov = GattApplication(Bridge(), stream_enabled=False)
+            snap = _build_ble_snapshot(
+                ble_enabled=True,
+                ble=SimpleNamespace(app=app_prov, degraded=False),
+                ble_startup_suppressed=False,
+                ble_load_cuts=False,
+                state_dir=state_dir,
+            )
+            self.assertEqual(snap["mode"], "provisioning-only")
+
+            write_ble_status(snap, state_dir, boot_id_path=boot_id)
+            live = read_ble_status(
+                state_dir, boot_id_path=boot_id, pid_alive=lambda _p: True
+            )
+            self.assertIsNotNone(live)
+            assert live is not None
+            self.assertEqual(live["mode"], "provisioning-only")
+
+            # Once bt-recover marks this boot suppressed, read_ble_status()
+            # turns provisioning-only into suppressed just like active.
+            (state_dir / "bt-recover.state.json").write_text(
+                json.dumps({"boot_id": "boot-prov", "suppressed": True}),
+                encoding="utf-8",
+            )
+            overridden = read_ble_status(
+                state_dir, boot_id_path=boot_id, pid_alive=lambda _p: True
+            )
+            self.assertIsNotNone(overridden)
+            assert overridden is not None
+            self.assertEqual(overridden["mode"], "suppressed")
+
 
 if __name__ == "__main__":
     unittest.main()
