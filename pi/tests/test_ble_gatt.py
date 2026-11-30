@@ -1303,8 +1303,9 @@ class PropertiesChangedTests(unittest.TestCase):
 
         app = _application(stream_enabled=False)
         interfaces = build_dbus_interfaces(app)
-        for uuid in (FF11_RAW, FF14_BATCHED, HID_REPORT):
-            spec = CHARACTERISTIC_BY_UUID[uuid]
+        all_specs = {**CHARACTERISTIC_BY_UUID, **HID_CHARACTERISTIC_BY_UUID}
+        for uuid in (FF11_RAW, FF12_DECODED, FF14_BATCHED, HID_REPORT):
+            spec = all_specs[uuid]
             characteristic = interfaces["Characteristic"](spec)
             with self.assertRaises(DBusError) as ctx:
                 characteristic.StartNotify()
