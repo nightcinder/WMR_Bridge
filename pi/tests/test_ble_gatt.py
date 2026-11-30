@@ -1298,6 +1298,25 @@ class PropertiesChangedTests(unittest.TestCase):
             [True, False],
         )
 
+    def test_start_notify_rejects_stream_uuids_when_provisioning_only(self) -> None:
+        from dbus_next import DBusError
+
+        app = _application(stream_enabled=False)
+        interfaces = build_dbus_interfaces(app)
+        all_specs = {**CHARACTERISTIC_BY_UUID, **HID_CHARACTERISTIC_BY_UUID}
+        for uuid in (FF11_RAW, FF12_DECODED, FF14_BATCHED, HID_REPORT):
+            spec = all_specs[uuid]
+            characteristic = interfaces["Characteristic"](spec)
+            with self.assertRaises(DBusError) as ctx:
+                characteristic.StartNotify()
+            self.assertEqual(ctx.exception.type, "org.bluez.Error.NotSupported")
+
+        echo_spec = CHARACTERISTIC_BY_UUID[FF15_ECHO]
+        echo_char = interfaces["Characteristic"](echo_spec)
+        self.bus.export(characteristic_path(echo_spec.uuid), echo_char)
+        echo_char.StartNotify()
+        self.assertIn(FF15_ECHO, app.subscribed)
+
 
 @unittest.skipUnless(HAS_DBUS_NEXT, "python3-dbus-next is not installed")
 class ManagedObjectsTests(unittest.TestCase):
@@ -2606,5 +2625,54 @@ class Hardening281AndMtuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.mtu, 185)
         await backend.stop()
         self.assertEqual(app.mtu, DEFAULT_MTU)
+
+
+class ProvisioningOnlyTests(unittest.TestCase):
+    def test_discovery_and_token_work_without_ble_streaming(self) -> None:
+        bridge = Bridge(token="secret-wifi-token")
+        bridge.set_hand_connected(0, True, address="aa:bb:cc:dd:ee:01")
+        bridge.set_hand_connected(1, True, address="aa:bb:cc:dd:ee:02")
+        app = GattApplication(
+            bridge,
+            hosts=["172.21.1.89"],
+            port=8765,
+            stream_enabled=False,
+        )
+        emitted: list[tuple[str, bytes]] = []
+        app.set_emitter(lambda uuid, value: emitted.append((uuid, value)))
+
+        endpoint = json.loads(app.read_value(FF16_VERSION, {"mtu": 517}).decode("utf-8"))
+        self.assertEqual(endpoint["type"], "wmr_ble_endpoint")
+        self.assertEqual(endpoint["hosts"], ["172.21.1.89"])
+        self.assertEqual(endpoint["port"], 8765)
+        self.assertTrue(endpoint["authRequired"])
+
+        session = json.loads(app.read_value(FF13_CONFIG, {"mtu": 517}).decode("utf-8"))
+        self.assertEqual(session["type"], "wmr_ble_session")
+        self.assertEqual(session["token"], "secret-wifi-token")
+        self.assertTrue(session["authRequired"])
+
+        for stream_uuid in (FF11_RAW, FF12_DECODED, FF14_BATCHED, HID_REPORT):
+            self.assertFalse(app.allows_notify(stream_uuid))
+            app.start_notify(stream_uuid)
+        self.assertEqual(app.subscribed, frozenset())
+        self.assertFalse(app.wants_frames)
+        self.assertFalse(app.needs_decoded)
+
+        frame_left = Frame(hand=0, sequence=1, data=SAMPLE_DATA, rx_time_us=1000)
+        frame_right = Frame(hand=1, sequence=2, data=SAMPLE_DATA, rx_time_us=2000)
+        app.deliver(frame_left)
+        app.deliver(frame_right)
+        self.assertEqual(emitted, [])
+        self.assertEqual(app.dropped_records, 0)
+        self.assertEqual(app.decimated, 0)
+
+        for ctrl_uuid in (FF13_CONFIG, FF15_ECHO, FF17_CONTROL):
+            self.assertTrue(app.allows_notify(ctrl_uuid))
+        app.start_notify(FF15_ECHO)
+        self.assertEqual(app.write_value(FF15_ECHO, b"\x01\x02\x03\x04"), 0)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0][0], FF15_ECHO)
+
 
 

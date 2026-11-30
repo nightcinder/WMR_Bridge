@@ -9,16 +9,19 @@ This file records what each release contains; hardware evidence stays in
 
 ### Raspberry Pi bridge
 
-- **Serial/UART Bluetooth (`hci_uart`) defaults to TCP-only (`ONY-1888`).**
+- **Serial/UART Bluetooth (`hci_uart`) defaults to provisioning-only BLE (`ONY-1888`, `ONY-1896`).**
   During the 2026-11-29 Aura 3DoF bench on `0.3.28-rc.3` with Option C BLE load
-  cuts enabled, the Pi 3B+ onboard `BCM4345C0` (`hci_uart_bcm`) still hit
-  `Bluetooth: hci0: hardware error 0x00` and `Opcode 0x0c03 failed: -110`,
-  wedging `hci0` (`Powered=no`) and dropping both Classic BT HID controllers
-  and BLE GATT. Per the `ONY-1711` Option C decision, `wmr-bridge` now
-  auto-disables the BLE GATT peripheral on `hci_uart`/`serial` adapters (and
-  when the sysfs adapter is absent) at startup so Classic BT HID + Wi-Fi TCP
-  remain stable. Pass `--ble-allow-serial` to explicitly re-enable BLE GATT on
-  a serial/UART adapter (with Option C load cuts auto-enabled).
+  cuts enabled, the Pi 3B+ onboard `BCM4345C0` (`hci_uart_bcm`) hit
+  `Bluetooth: hci0: hardware error 0x00` and `Opcode 0x0c03 failed: -110` under
+  simultaneous Classic BT HID (both controllers) + BLE GATT streaming, wedging
+  `hci0` (`Powered=no`). `wmr-bridge` now starts `hci_uart`/`serial` adapters
+  in **provisioning-only** BLE mode by default: BLE advertising, `FF16` endpoint
+  discovery, and `FF13` encrypted Wi-Fi token pairing stay enabled, while BLE
+  data streaming (`FF11`/`FF12`/`FF14`/`0x2A4D`) stays disabled (returning
+  `org.bluez.Error.NotSupported` on `StartNotify`) so Classic BT HID + Wi-Fi
+  TCP remain stable. Missing sysfs adapters still fall back to TCP-only. Pass
+  `--ble-allow-serial` to explicitly enable BLE data streaming on a
+  serial/UART adapter (with Option C load cuts auto-enabled).
 
 ## 0.3.28 — 2026-11-26
 

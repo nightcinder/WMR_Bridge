@@ -280,6 +280,7 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
     async def test_ble_peripheral_starts_by_default(self) -> None:
         events, captured, output = await self._run_with_ble([])
         self.assertEqual(events, ["start", "close"])
+        self.assertTrue(captured["stream_enabled"])
         self.assertFalse(captured["serial_load_cuts"])
         self.assertTrue(any("BLE GATT: FF10" in line for line in output))
         self.assertFalse(any("BLE GATT disabled" in line for line in output))
@@ -302,29 +303,32 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["start", "close"])
         self.assertTrue(any("deprecated" in line for line in output))
 
-    async def test_hci_uart_serial_disables_ble_by_default(self) -> None:
+    async def test_hci_uart_serial_starts_provisioning_only_by_default(self) -> None:
         events, captured, output = await self._run_with_ble(
             [],
             driver="hci_uart_bcm",
             subsystem="serial",
         )
-        self.assertEqual(events, [])
-        self.assertEqual(captured, {})
+        self.assertEqual(events, ["start", "close"])
+        self.assertFalse(captured["stream_enabled"])
+        self.assertFalse(captured["serial_load_cuts"])
         self.assertTrue(
-            any("BLE GATT disabled (TCP-only)" in line and "hci_uart_bcm" in line for line in output),
+            any("BLE GATT provisioning-only" in line and "hci_uart_bcm" in line for line in output),
             msg=output,
         )
+        self.assertTrue(any("BLE GATT: FF10" in line for line in output), msg=output)
 
-    async def test_serial_bus_with_non_hci_uart_driver_disables_ble_by_default(self) -> None:
+    async def test_serial_bus_with_non_hci_uart_driver_starts_provisioning_only_by_default(self) -> None:
         events, captured, output = await self._run_with_ble(
             [],
             driver="btbcm",
             subsystem="serial",
         )
-        self.assertEqual(events, [])
-        self.assertEqual(captured, {})
+        self.assertEqual(events, ["start", "close"])
+        self.assertFalse(captured["stream_enabled"])
+        self.assertFalse(captured["serial_load_cuts"])
         self.assertTrue(
-            any("BLE GATT disabled (TCP-only)" in line and "serial bus" in line for line in output),
+            any("BLE GATT provisioning-only" in line and "serial bus" in line for line in output),
             msg=output,
         )
 
@@ -335,6 +339,7 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
             subsystem="serial",
         )
         self.assertEqual(events, ["start", "close"])
+        self.assertTrue(captured["stream_enabled"])
         self.assertTrue(captured["serial_load_cuts"])
         self.assertEqual(captured["ff14_hz"], 50.0)
         self.assertTrue(
@@ -354,6 +359,7 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
             subsystem="serial",
         )
         self.assertEqual(events, ["start", "close"])
+        self.assertTrue(captured["stream_enabled"])
         self.assertFalse(captured["serial_load_cuts"])
         self.assertFalse(any("BLE GATT load cuts enabled" in line for line in output))
         self.assertTrue(any("BLE GATT: FF10" in line for line in output), msg=output)
@@ -1131,6 +1137,49 @@ class BleStatusPersistenceTests(unittest.TestCase):
             self.assertTrue(
                 any("BLE peripheral: mode=suppressed" in line for line in lines)
             )
+
+    def test_provisioning_only_snapshot_and_suppression_override(self) -> None:
+        import json
+        from types import SimpleNamespace
+        from wmr_bridge.__main__ import _build_ble_snapshot
+        from wmr_bridge.ble_gatt import GattApplication, read_ble_status, write_ble_status
+        from wmr_bridge.bridge import Bridge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            boot_id = state_dir / "boot_id"
+            boot_id.write_text("boot-prov\n", encoding="utf-8")
+
+            app_prov = GattApplication(Bridge(), stream_enabled=False)
+            snap = _build_ble_snapshot(
+                ble_enabled=True,
+                ble=SimpleNamespace(app=app_prov, degraded=False),
+                ble_startup_suppressed=False,
+                ble_load_cuts=False,
+                state_dir=state_dir,
+            )
+            self.assertEqual(snap["mode"], "provisioning-only")
+
+            write_ble_status(snap, state_dir, boot_id_path=boot_id)
+            live = read_ble_status(
+                state_dir, boot_id_path=boot_id, pid_alive=lambda _p: True
+            )
+            self.assertIsNotNone(live)
+            assert live is not None
+            self.assertEqual(live["mode"], "provisioning-only")
+
+            # Once bt-recover marks this boot suppressed, read_ble_status()
+            # turns provisioning-only into suppressed just like active.
+            (state_dir / "bt-recover.state.json").write_text(
+                json.dumps({"boot_id": "boot-prov", "suppressed": True}),
+                encoding="utf-8",
+            )
+            overridden = read_ble_status(
+                state_dir, boot_id_path=boot_id, pid_alive=lambda _p: True
+            )
+            self.assertIsNotNone(overridden)
+            assert overridden is not None
+            self.assertEqual(overridden["mode"], "suppressed")
 
 
 if __name__ == "__main__":
