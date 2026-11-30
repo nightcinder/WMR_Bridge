@@ -44,7 +44,7 @@ python3 tools/firmware/build.py --idf-export ~/esp/esp-idf/export.sh --flash /de
 # Windows: . C:\Espressif\tools\Microsoft.v6.1.PowerShell_profile.ps1; python tools\firmware\build.py --flash COM5
 ```
 
-Other CI: CodeQL (c-cpp via the host CMake build, python), gitleaks, semgrep, libfuzzer
+Other CI: CodeQL (c-cpp via the host CMake build, python), betterleaks, semgrep, libfuzzer
 (`fuzz/`), weekly ccache warm-up. Container image `espressif/idf:v6.1`.
 
 ## Done gate
