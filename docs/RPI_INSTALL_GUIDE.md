@@ -15,7 +15,7 @@ You need these things:
 - A microSD card of 8 GB or more and a card reader.
 - A power supply. Use 5 V / 2.5 A micro-USB for a Pi 3B+, 5 V / 3 A USB-C for a Pi 4, and the official Pi 5 supply for a Pi 5.
 - Ethernet or a Wi-Fi network that uses the 5 GHz band.
-- Built-in Raspberry Pi Bluetooth is used for both the controllers and BLE fallback (Option C load cuts turn on by default; pass `--no-ble` in `/etc/wmr-bridge/wmr-bridge.env` for TCP-only).
+- Built-in Raspberry Pi Bluetooth runs TCP-only by default so Classic BT HID stays stable for the controllers; pass `--ble-allow-serial` in `/etc/wmr-bridge/wmr-bridge.env` to opt in to BLE fallback (with Option C load cuts).
 - Two WMR controllers with fresh batteries.
 - A computer with Raspberry Pi Imager installed.
 
@@ -310,10 +310,11 @@ and scanning, and whether each hand has a bond and a hidraw node. In the log,
 heard, and `pairing <MAC> failed:...` gives the BlueZ error.
 
 **A phone sees the bridge but will not pair.**
-BLE GATT runs by default on the onboard Bluetooth adapter with Option C load
-cuts active. If `--no-ble` is set in `/etc/wmr-bridge/wmr-bridge.env`,
-`python3-dbus-next` is missing, or the adapter is absent or `Powered: no`,
-`wmr-bridge pair` prints
+Onboard `hci_uart`/`serial` Bluetooth adapters run TCP-only by default unless
+`--ble-allow-serial` is set in `/etc/wmr-bridge/wmr-bridge.env` (with Option C
+load cuts active). If `--ble-allow-serial` is omitted on a serial adapter,
+`--no-ble` is set, `python3-dbus-next` is missing, or the adapter is absent or
+`Powered: no`, `wmr-bridge pair` prints
 `BLE pairing is unavailable: the daemon has no GATT peripheral` and exits with
 code `1`.
 

@@ -302,9 +302,35 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["start", "close"])
         self.assertTrue(any("deprecated" in line for line in output))
 
-    async def test_hci_uart_serial_starts_ble_with_load_cuts_by_default(self) -> None:
+    async def test_hci_uart_serial_disables_ble_by_default(self) -> None:
         events, captured, output = await self._run_with_ble(
             [],
+            driver="hci_uart_bcm",
+            subsystem="serial",
+        )
+        self.assertEqual(events, [])
+        self.assertEqual(captured, {})
+        self.assertTrue(
+            any("BLE GATT disabled (TCP-only)" in line and "hci_uart_bcm" in line for line in output),
+            msg=output,
+        )
+
+    async def test_serial_bus_with_non_hci_uart_driver_disables_ble_by_default(self) -> None:
+        events, captured, output = await self._run_with_ble(
+            [],
+            driver="btbcm",
+            subsystem="serial",
+        )
+        self.assertEqual(events, [])
+        self.assertEqual(captured, {})
+        self.assertTrue(
+            any("BLE GATT disabled (TCP-only)" in line and "serial bus" in line for line in output),
+            msg=output,
+        )
+
+    async def test_ble_allow_serial_starts_ble_with_load_cuts(self) -> None:
+        events, captured, output = await self._run_with_ble(
+            ["--ble-allow-serial"],
             driver="hci_uart_bcm",
             subsystem="serial",
         )
@@ -312,27 +338,18 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(captured["serial_load_cuts"])
         self.assertEqual(captured["ff14_hz"], 50.0)
         self.assertTrue(
+            any("BLE GATT override (--ble-allow-serial)" in line for line in output),
+            msg=output,
+        )
+        self.assertTrue(
             any("BLE GATT load cuts enabled" in line and "hci_uart_bcm" in line for line in output),
             msg=output,
         )
         self.assertTrue(any("BLE GATT: FF10" in line for line in output), msg=output)
 
-    async def test_serial_bus_with_non_hci_uart_driver_starts_ble_with_load_cuts(self) -> None:
-        events, captured, output = await self._run_with_ble(
-            [],
-            driver="btbcm",
-            subsystem="serial",
-        )
-        self.assertEqual(events, ["start", "close"])
-        self.assertTrue(captured["serial_load_cuts"])
-        self.assertTrue(
-            any("BLE GATT load cuts enabled" in line and "serial bus" in line for line in output),
-            msg=output,
-        )
-
     async def test_no_ble_load_cuts_overrides_serial_to_full_rate(self) -> None:
         events, captured, output = await self._run_with_ble(
-            ["--no-ble-load-cuts"],
+            ["--ble-allow-serial", "--no-ble-load-cuts"],
             driver="hci_uart_bcm",
             subsystem="serial",
         )
@@ -351,26 +368,25 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(captured["serial_load_cuts"])
         self.assertEqual(captured["ff14_hz"], 100.0)
 
-    async def test_missing_sysfs_adapter_flows_through_start_and_degrades_to_tcp_only(self) -> None:
+    async def test_missing_sysfs_adapter_disables_ble_to_tcp_only(self) -> None:
         events, captured, output = await self._run_with_ble(
             [],
             adapter=None,
             driver=None,
             subsystem=None,
-            start_error=RuntimeError("BlueZ adapter hci0 is not available"),
         )
-        self.assertEqual(events, ["start"])
-        self.assertTrue(captured["init"])
+        self.assertEqual(events, [])
+        self.assertEqual(captured, {})
         self.assertTrue(
-            any("BLE GATT disabled:" in line and "not available" in line for line in output),
+            any("BLE GATT disabled (TCP-only)" in line and "not present" in line for line in output),
             msg=output,
         )
 
-    def test_ble_allow_serial_is_removed(self) -> None:
+    def test_ble_allow_serial_parses_with_default_false(self) -> None:
         parser = _build_parser()
-        self.assertNotIn("--ble-allow-serial", parser.format_help())
-        with self.assertRaises(SystemExit):
-            parser.parse_args(["--ble-allow-serial"])
+        self.assertIn("--ble-allow-serial", parser.format_help())
+        self.assertFalse(parser.parse_args([]).ble_allow_serial)
+        self.assertTrue(parser.parse_args(["--ble-allow-serial"]).ble_allow_serial)
 
     def test_ble_ff14_hz_requires_50_to_100_range(self) -> None:
         parser = _build_parser()

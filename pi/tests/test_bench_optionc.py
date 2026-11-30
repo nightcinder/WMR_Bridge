@@ -140,6 +140,21 @@ class OptionCPreflightTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("90-serial-bench.conf" in m for m in msgs))
 
+    def test_preflight_allows_ble_allow_serial_opt_in(self) -> None:
+        self.env_file.write_text('WMR_BRIDGE_ARGS="--ble-allow-serial"\n', encoding="utf-8")
+        ok, msgs = bench_optionc.run_preflight(
+            state_dir=self.state_dir,
+            boot_id_path=self.boot_id_path,
+            dropin_dirs=(self.dropin_dir,),
+            env_file=self.env_file,
+            runner=self._runner(
+                exec_start="/usr/bin/python3 -m wmr_bridge --bind 0.0.0.0 --ble-allow-serial"
+            ),
+            which=lambda _cmd: "/usr/bin/btmon",
+            pid_alive=lambda _p: True,
+        )
+        self.assertTrue(ok, msgs)
+
     def test_preflight_fails_on_no_ble_load_cuts_override(self) -> None:
         self.env_file.write_text('WMR_BRIDGE_ARGS="--no-ble-load-cuts"\n', encoding="utf-8")
         ok, msgs = bench_optionc.run_preflight(
