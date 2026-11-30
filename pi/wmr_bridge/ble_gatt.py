@@ -231,6 +231,7 @@ CHARACTERISTICS = (
 )
 
 CHARACTERISTIC_BY_UUID = {spec.uuid: spec for spec in CHARACTERISTICS}
+STREAM_CHARACTERISTICS = frozenset({FF11_RAW, FF12_DECODED, FF14_BATCHED, HID_REPORT})
 
 # HOGP (0x1812). Report Map and the input report are byte for byte the
 # firmware's src/wmr_hid.c; every value is encrypted because Android binds a
@@ -432,6 +433,7 @@ class GattApplication:
         control_handler: Callable[[int, int | None], int] | None = None,
         serial_load_cuts: bool = False,
         ff14_hz: float = DEFAULT_BATCH_HZ,
+        stream_enabled: bool = True,
     ) -> None:
         self.bridge = bridge
         self.port = port
@@ -439,6 +441,7 @@ class GattApplication:
         self.name = name
         self.version = version
         self.token = token if token is not None else bridge.token
+        self.stream_enabled = bool(stream_enabled)
         self.serial_load_cuts = bool(serial_load_cuts)
         self.ff14_hz = (
             min(100.0, max(50.0, float(ff14_hz)))
@@ -500,10 +503,17 @@ class GattApplication:
     def hid_report(self) -> bytes:
         return self._hid_last_report or NEUTRAL_REPORT
 
+    def allows_notify(self, uuid: str) -> bool:
+        """True when notifications on *uuid* are permitted in the current mode."""
+
+        return self.stream_enabled or uuid not in STREAM_CHARACTERISTICS
+
     @property
     def needs_decoded(self) -> bool:
         """Decode while a central watches FF12/FF14 or the HID gamepad."""
 
+        if not self.stream_enabled:
+            return False
         return (
             HID_REPORT in self._subscribed
             or FF12_DECODED in self._subscribed
@@ -514,6 +524,8 @@ class GattApplication:
     def wants_frames(self) -> bool:
         """True while a central watches FF11/FF12/FF14 or the HID report."""
 
+        if not self.stream_enabled:
+            return False
         return bool(
             self._subscribed
             & {FF11_RAW, FF12_DECODED, FF14_BATCHED, HID_REPORT}
@@ -875,6 +887,8 @@ class GattApplication:
         the HID sample path (including its ``record_from_frame`` decode).
         """
 
+        if not self.stream_enabled:
+            return
         wants_raw = self.is_notifying(FF11_RAW)
         wants_decoded = self.is_notifying(FF12_DECODED)
         wants_batched = self.is_notifying(FF14_BATCHED)
@@ -1046,6 +1060,8 @@ class GattApplication:
 
     def start_notify(self, uuid: str) -> None:
         if uuid not in CHARACTERISTIC_BY_UUID and uuid not in HID_CHARACTERISTIC_BY_UUID:
+            return
+        if not self.allows_notify(uuid):
             return
         self._subscribed.add(uuid)
         if self.serial_load_cuts and uuid in (FF11_RAW, FF12_DECODED, FF14_BATCHED):
@@ -1276,7 +1292,7 @@ def read_ble_status(
         boot_ok = current_boot_id is None or snap_boot == current_boot_id
         pid_ok = isinstance(snap_pid, int) and pid_alive(snap_pid)
         if boot_ok and pid_ok:
-            if suppressed and data.get("mode") == "active":
+            if suppressed and data.get("mode") in ("active", "provisioning-only"):
                 data = dict(data, mode="suppressed")
             return data
     if suppressed:
@@ -1432,6 +1448,11 @@ def build_dbus_interfaces(app: GattApplication) -> dict[str, type[Any]]:
 
         @method()
         def StartNotify(self):
+            if not app.allows_notify(self.spec.uuid):
+                raise DBusError(
+                    "org.bluez.Error.NotSupported",
+                    "BLE streaming is disabled in provisioning-only mode; connect over Wi-Fi or pass --ble-allow-serial",
+                )
             app.start_notify(self.spec.uuid)
             # dbus-next wraps this in a Variant of the property signature.
             self.emit_properties_changed({"Notifying": True}, [])
@@ -2156,6 +2177,7 @@ class BluezGattPeripheral:
         control_handler: Callable[[int, int | None], int] | None = None,
         serial_load_cuts: bool = False,
         ff14_hz: float = DEFAULT_BATCH_HZ,
+        stream_enabled: bool = True,
         clock: Callable[[], float] = time.monotonic,
         advertising_debounce_s: float = ADVERTISING_DEBOUNCE_S,
         power_check_interval_s: float = ADAPTER_POWER_CHECK_INTERVAL_S,
@@ -2180,6 +2202,7 @@ class BluezGattPeripheral:
             control_handler=control_handler,
             serial_load_cuts=serial_load_cuts,
             ff14_hz=ff14_hz,
+            stream_enabled=stream_enabled,
             clock=clock,
         )
         self.backend = backend or DbusGattBackend(adapter)

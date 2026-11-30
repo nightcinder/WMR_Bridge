@@ -280,6 +280,7 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
     async def test_ble_peripheral_starts_by_default(self) -> None:
         events, captured, output = await self._run_with_ble([])
         self.assertEqual(events, ["start", "close"])
+        self.assertTrue(captured["stream_enabled"])
         self.assertFalse(captured["serial_load_cuts"])
         self.assertTrue(any("BLE GATT: FF10" in line for line in output))
         self.assertFalse(any("BLE GATT disabled" in line for line in output))
@@ -302,29 +303,32 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["start", "close"])
         self.assertTrue(any("deprecated" in line for line in output))
 
-    async def test_hci_uart_serial_disables_ble_by_default(self) -> None:
+    async def test_hci_uart_serial_starts_provisioning_only_by_default(self) -> None:
         events, captured, output = await self._run_with_ble(
             [],
             driver="hci_uart_bcm",
             subsystem="serial",
         )
-        self.assertEqual(events, [])
-        self.assertEqual(captured, {})
+        self.assertEqual(events, ["start", "close"])
+        self.assertFalse(captured["stream_enabled"])
+        self.assertFalse(captured["serial_load_cuts"])
         self.assertTrue(
-            any("BLE GATT disabled (TCP-only)" in line and "hci_uart_bcm" in line for line in output),
+            any("BLE GATT provisioning-only" in line and "hci_uart_bcm" in line for line in output),
             msg=output,
         )
+        self.assertTrue(any("BLE GATT: FF10" in line for line in output), msg=output)
 
-    async def test_serial_bus_with_non_hci_uart_driver_disables_ble_by_default(self) -> None:
+    async def test_serial_bus_with_non_hci_uart_driver_starts_provisioning_only_by_default(self) -> None:
         events, captured, output = await self._run_with_ble(
             [],
             driver="btbcm",
             subsystem="serial",
         )
-        self.assertEqual(events, [])
-        self.assertEqual(captured, {})
+        self.assertEqual(events, ["start", "close"])
+        self.assertFalse(captured["stream_enabled"])
+        self.assertFalse(captured["serial_load_cuts"])
         self.assertTrue(
-            any("BLE GATT disabled (TCP-only)" in line and "serial bus" in line for line in output),
+            any("BLE GATT provisioning-only" in line and "serial bus" in line for line in output),
             msg=output,
         )
 
@@ -335,6 +339,7 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
             subsystem="serial",
         )
         self.assertEqual(events, ["start", "close"])
+        self.assertTrue(captured["stream_enabled"])
         self.assertTrue(captured["serial_load_cuts"])
         self.assertEqual(captured["ff14_hz"], 50.0)
         self.assertTrue(
@@ -354,6 +359,7 @@ class BlePeripheralStartupTests(unittest.IsolatedAsyncioTestCase):
             subsystem="serial",
         )
         self.assertEqual(events, ["start", "close"])
+        self.assertTrue(captured["stream_enabled"])
         self.assertFalse(captured["serial_load_cuts"])
         self.assertFalse(any("BLE GATT load cuts enabled" in line for line in output))
         self.assertTrue(any("BLE GATT: FF10" in line for line in output), msg=output)

@@ -1288,8 +1288,10 @@ On the WebSocket (TCP), `--batch-hold-ms` defaults to `5 ms` and `serial_load_cu
 
 On the Pi's BLE fallback, behavior depends on whether Option C BLE load cuts are active:
 
-- **Opt-in on `hci_uart` and `serial` adapters (`--ble-allow-serial`, with `--ble-load-cuts` auto-enabled):**
-  - By default, `hci_uart` and `serial` adapters run TCP-only (BLE GATT disabled at startup). When `--ble-allow-serial` is passed, Option C load cuts are auto-enabled:
+- **Default on `hci_uart` and `serial` adapters (provisioning-only BLE):**
+  - By default, `hci_uart` and `serial` adapters run BLE in provisioning-only mode (`stream_enabled=False`): BLE advertising, `FF16` endpoint discovery, `FF13` encrypted token/session reads, `FF15` echo, and `FF17` control stay active, while `FF11`/`FF12`/`FF14`/`0x2A4D` streaming notifications are disabled (returning `org.bluez.Error.NotSupported` on `StartNotify` and skipping frame delivery in `GattApplication.deliver`). Data flows over Wi-Fi/Ethernet TCP at the full rate (`200 Hz` nominal).
+- **Opt-in BLE streaming on `hci_uart` and `serial` adapters (`--ble-allow-serial`, with `--ble-load-cuts` auto-enabled):**
+  - When `--ble-allow-serial` is passed, BLE streaming is enabled with Option C load cuts auto-enabled:
   - `notification_limit` caps the effective ATT MTU at `247` (`244` bytes of ATT value), so each `FF14` notification carries at most `4` records in one LE PDU.
   - `_queue_batch` enforces strict batch pacing. It does not flush back-to-back when a full batch queues, caps the queue at `64` records, and `flush_batches` sends at most one batch per `1 / batch_hz` interval.
   - `HID_REPORT` (`0x2A4D`) notifications pause while `FF11`, `FF12`, or `FF14` is subscribed, and the bridge emits a neutral HID report when that subscription starts.
@@ -1297,7 +1299,7 @@ On the Pi's BLE fallback, behavior depends on whether Option C BLE load cuts are
   - `FF14` is decimated per hand to `50–100 Hz` (`--ble-ff14-hz`, default `50 Hz/hand` at `DEFAULT_BATCH_HZ = 50.0`). When `ff14_hz > 50.0`, `batch_hz` rises to at least `66.7 Hz` (`SERIAL_MIN_BATCH_HZ_HIGH_RATE`) so 4-record batches keep pace with two hands up to `100 Hz/hand`.
   - Skipped frames are counted in `decimated`. Because `sequence` comes from the controller frame counter, `sequence` advances by stride `N` on the BLE `FF14` stream. On the receiver, `ControllerService` `sequenceGaps` increments by stride while `TickTimer` settles to `0%` `missingFromTicks` after its ~231-sample 256-delta rollover.
 - **Full-rate BLE (`--no-ble-load-cuts`, or non-serial adapters by default):** a full batch (`(MTU - 5) // 56`, up to `9` records at `MTU 517`) flushes at once, and a partial batch flushes when `1 / batch_hz` (default `50 Hz`, `20 ms`) has elapsed since the previous batch.
-- **TCP-only (default on `hci_uart`/`serial`, or `--no-ble` on any adapter):** disables the BLE GATT peripheral and serves WebSocket over Wi-Fi or Ethernet only.
+- **TCP-only (`--no-ble` on any adapter, or missing sysfs adapter):** disables the BLE GATT peripheral and serves WebSocket over Wi-Fi or Ethernet only.
 
 # Proposals (specified, NOT implemented, NOT part of the spec above)
 

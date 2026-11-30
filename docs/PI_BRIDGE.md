@@ -50,7 +50,7 @@ at 2.4 GHz, and away from the Pi's own 2.4 GHz Wi-Fi/BT coexistence machinery.
 | --- | --- | --- |
 | Raspberry Pi 5 | Yes | BT 5.0 Classic + dual-band Wi-Fi; reference target |
 | Raspberry Pi 4 Model B | Yes | BT 5.0 Classic + dual-band Wi-Fi |
-| Raspberry Pi 3 Model B+ | Expected | dual-band Wi-Fi + BT 4.2 Classic (`BCM4345C0`); 64-bit OS supported; less CPU headroom and 1 GB RAM; BLE fallback uses Option C load cuts by default |
+| Raspberry Pi 3 Model B+ | Expected | dual-band Wi-Fi + BT 4.2 Classic (`BCM4345C0`); 64-bit OS supported; less CPU headroom and 1 GB RAM; defaults to provisioning-only BLE (`FF16`/`FF13` token discovery, no BLE streaming); `--ble-allow-serial` opts in to BLE streaming with Option C load cuts |
 | Raspberry Pi Zero 2 W | No | 2.4 GHz Wi-Fi only, shares the band with BT |
 | Generic x86/ARM Linux | Expected | needs BlueZ HID host + a 5 GHz adapter |
 
@@ -109,14 +109,16 @@ bluetoothctl show
 ```
 
 On onboard `hci_uart` and `serial` Bluetooth adapters (`BCM4345C0`), `wmr-bridge`
-disables BLE GATT at startup and runs TCP-only by default so Classic BT HID
-remains stable. TCP stays unthrottled at the full controller rate (`200 Hz`
-nominal). Use Ethernet (`eth0`) or 5 GHz Wi-Fi to avoid 2.4 GHz radio
-contention. Pass `--ble-allow-serial` in `/etc/wmr-bridge/wmr-bridge.env` to
-opt in to BLE GATT fallback with Option C load cuts (`MTU <= 247`, at most `4`
-records per `FF14` PDU, strict batch spacing, `50 Hz/hand` `FF14` decimation,
-and `0x2A4D` paused while `FF1x` streams). Pass `--no-ble` to disable BLE GATT
-on all adapters (including non-serial USB dongles).
+runs provisioning-only BLE by default (`FF16` endpoint discovery and `FF13`
+encrypted token pairing stay enabled, while BLE data streaming
+`FF11`/`FF12`/`FF14`/`0x2A4D` stays off) so Classic BT HID remains stable.
+Controller data streams over TCP at the full rate (`200 Hz` nominal). Use
+Ethernet (`eth0`) or 5 GHz Wi-Fi to avoid 2.4 GHz radio contention. Pass
+`--ble-allow-serial` in `/etc/wmr-bridge/wmr-bridge.env` to opt in to BLE GATT
+streaming fallback with Option C load cuts (`MTU <= 247`, at most `4` records
+per `FF14` PDU, strict batch spacing, `50 Hz/hand` `FF14` decimation, and
+`0x2A4D` paused while `FF1x` streams). Pass `--no-ble` to disable BLE GATT
+completely on all adapters (including non-serial USB dongles).
 
 The bridge deliberately does not open L2CAP PSM 0x11/0x13 itself. The kernel
 HIDP driver already listens there. A user-space listener would collide with it.
@@ -279,7 +281,7 @@ Useful flags:
 | `--status` (or `status`) | print adapter, BlueZ bond and hidraw state, then exit |
 | `--no-auto-pair` | do not run the BlueZ auto-pairer |
 | `--no-ble` | disable the BLE GATT peripheral on all adapters and run TCP-only |
-| `--ble-allow-serial` | allow BLE GATT on `hci_uart`/`serial` adapters (off by default; enables Option C load cuts) |
+| `--ble-allow-serial` | allow BLE GATT data streaming (`FF11`/`FF12`/`FF14`/`0x2A4D`) on `hci_uart`/`serial` adapters (off by default; serial adapters run provisioning-only BLE for `FF16`/`FF13` token discovery unless overridden, and `--ble-allow-serial` auto-enables Option C load cuts) |
 | `--ble-load-cuts`, `--no-ble-load-cuts` | enable or disable Option C BLE load cuts (auto-enabled on `hci_uart`/`serial` adapters by default) |
 | `--ble-ff14-hz HZ` | per-hand BLE `FF14` decimation rate when Option C load cuts are active (`50` to `100`, default `50`) |
 | `--prefer-5ghz` | Create or update the `<connection>-5ghz` NetworkManager profile and prefer 5 GHz. This is a one-shot action and does not start the bridge. |
@@ -749,10 +751,14 @@ not authentication and does not change the token requirement.
 
 The daemon can also serve the FF11, FF12 and FF14 payloads over a BlueZ BLE GATT
 service as a fallback when the Wi-Fi WebSocket is unreachable. On non-serial
-adapters (such as a USB Bluetooth dongle), it starts by default unless `--no-ble`
-is passed. On `hci_uart` and `serial` adapters (including the onboard
-`BCM4345C0`), BLE GATT is disabled at startup (TCP-only by default) unless
-`--ble-allow-serial` is passed. The old `--ble-fallback` flag is a deprecated
+adapters (such as a USB Bluetooth dongle), full BLE GATT (discovery + streaming)
+starts by default unless `--no-ble` is passed. On `hci_uart` and `serial`
+adapters (including the onboard `BCM4345C0`), BLE starts in provisioning-only
+mode by default: advertising, `FF16` endpoint discovery, and `FF13` encrypted
+token pairing remain active, while `FF11`/`FF12`/`FF14`/`0x2A4D` streaming
+notifications are disabled (returning `org.bluez.Error.NotSupported` on
+`StartNotify`) unless `--ble-allow-serial` is passed. Missing sysfs adapters
+still fall back to TCP-only. The old `--ble-fallback` flag is a deprecated
 no-op alias.
 
 When BLE GATT is enabled on `hci_uart` or `serial` adapters via
