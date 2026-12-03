@@ -36,7 +36,7 @@ python3 tests/test_release_sums.py
 ./pi/tools/dry_run.sh                        # Pi package and daemon dry run
 ```
 
-Firmware build and flash (needs ESP-IDF; builds all variants in CI, never flash without the owner):
+Firmware build and flash (needs ESP-IDF; builds all variants in CI, never flash without the maintainer):
 
 ```bash
 python3 tools/firmware/build.py --variant both --out dist          # also: left, right
@@ -108,7 +108,7 @@ PR which commands you did not run.
 - Hardware status is mostly unverified (CI-built). Claim only what a run record in `docs/runs/`
   supports, and write "not run" otherwise.
 
-## Review mistakes seen on past PRs (the Arthur/Paperclip reviewer)
+## Review mistakes seen on past PRs (automated reviewer)
 
 Almost all findings were doc accuracy, not code:
 - Wrong PR or ticket ranges in release text (said `#274-#288`, actual `#272-#288`). Check
@@ -123,7 +123,7 @@ Almost all findings were doc accuracy, not code:
 
 ## Don'ts
 
-- Do not flash hardware or run hardware bench steps unless the owner asks.
+- Do not flash hardware or run hardware bench steps unless the maintainer asks.
 - Do not commit secrets, Wi-Fi credentials, tokens, `.env` values or raw btmon captures with key
   material. Redact bench evidence. `.gitleaksignore` is only for synthetic test strings.
 - Do not change FF10-FF17 payload layouts without updating `docs/PROTOCOL.md`, the golden test,
@@ -134,7 +134,7 @@ Almost all findings were doc accuracy, not code:
 - Do not push to `main` or tag releases; open a PR. Keep new C files' license header (`license_header.txt`).
 
 ## Code intelligence
-- Host-build C navigation (no ESP-IDF needed): `cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, then `mcp-language-server --workspace /home/liesa/src/WMR_Bridge --lsp ~/.local/bin/clangd -- --background-index=0 --compile-commands-dir=build`. The host database covers the `wmr_codec` library, the host tests, and the queue / levers / stream-mode / discovery modules they link (17 files), not the ESP-IDF firmware. `references` needs a file opened first and about 20 s; `definition` and `hover` answer at once.
-- C navigation: clangd over the compile database of the firmware build: `.fw-build/build-wmr-bridge/compile_commands.json` after `python tools/firmware/build.py` (the repo-root `build/` is only the host `wmr_codec` test build, so its database lacks ESP-IDF and BTstack). Start it with `--background-index=0` and only for the session that needs it; never leave it running and never run another language server beside it (a leftover code-intel run overloaded the liesa build host on 2026-11-27).
+- Host-build C navigation (no ESP-IDF needed): `cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, then `mcp-language-server --workspace /path/to/WMR_Bridge --lsp ~/.local/bin/clangd -- --background-index=0 --compile-commands-dir=build`. The host database covers the `wmr_codec` library, the host tests, and the queue / levers / stream-mode / discovery modules they link (17 files), not the ESP-IDF firmware. `references` needs a file opened first and about 20 s; `definition` and `hover` answer at once.
+- C navigation: clangd over the compile database of the firmware build: `.fw-build/build-wmr-bridge/compile_commands.json` after `python tools/firmware/build.py` (the repo-root `build/` is only the host `wmr_codec` test build, so its database lacks ESP-IDF and BTstack). Start it with `--background-index=0` and only for the session that needs it; never leave it running and never run another language server beside it (a leftover code-intel run overloaded a shared build host on 2026-11-27).
 - Structural search and rewrites in C (protocol and HID paths): `ast-grep run --lang c -p '<pattern>' src/` (checked working 2026-11-27). Review the diff before committing.
 - Unused code and footprint: `clang-tidy -p .fw-build/build-wmr-bridge --checks='-*,misc-unused-*'` on `src/*.c`, and the size report `build.py` already writes (`wmr-size.json`). `idf.py size-components` does not work from the repo root; run `(cd .fw-build/btstack/port/esp32 && idf.py -B ../../../build-wmr-bridge size-components)`. Note the compile database lists the copies of `src/` that `build.py` makes under `.fw-build/btstack/wmr_bridge/`, so go-to-definition may open a copy: edit only the real `src/` files. Build warnings stay the CI truth.
