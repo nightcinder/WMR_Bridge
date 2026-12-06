@@ -2634,7 +2634,7 @@ class ProvisioningOnlyTests(unittest.TestCase):
         bridge.set_hand_connected(1, True, address="aa:bb:cc:dd:ee:02")
         app = GattApplication(
             bridge,
-            hosts=["172.21.1.89"],
+            hosts=["198.51.100.89"],
             port=8765,
             stream_enabled=False,
         )
@@ -2643,7 +2643,7 @@ class ProvisioningOnlyTests(unittest.TestCase):
 
         endpoint = json.loads(app.read_value(FF16_VERSION, {"mtu": 517}).decode("utf-8"))
         self.assertEqual(endpoint["type"], "wmr_ble_endpoint")
-        self.assertEqual(endpoint["hosts"], ["172.21.1.89"])
+        self.assertEqual(endpoint["hosts"], ["198.51.100.89"])
         self.assertEqual(endpoint["port"], 8765)
         self.assertTrue(endpoint["authRequired"])
 

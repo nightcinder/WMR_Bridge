@@ -79,7 +79,7 @@ jobs:
     # firmware-cache.yml keeps a warm cache on main for it to inherit.
     env:
       # Pin the path: ccache 4.x otherwise picks $HOME/.cache/ccache.
-      CCACHE_DIR: /root/.ccache
+      CCACHE_DIR: /var/cache/ccache
       # Well above one full build's objects; the repo cache limit is 10 GB and
       # least-recently-used entries are evicted, which is fine because a
       # partial restore still saves the bulk of the compile.
@@ -106,10 +106,10 @@ jobs:
       - name: Restore the compiler cache
         uses: actions/cache/restore@v6
         with:
-          path: /root/.ccache
-          key: ccache-${{ runner.os }}-idf-v6.1-${{ github.sha }}
+          path: /var/cache/ccache
+          key: ccache-v2-${{ runner.os }}-idf-v6.1-${{ github.sha }}
           restore-keys: |
-            ccache-${{ runner.os }}-idf-v6.1-
+            ccache-v2-${{ runner.os }}-idf-v6.1-
 
       - name: Build, package and check all three variants
         env:
@@ -194,8 +194,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
-          path: /root/.ccache
-          key: ccache-${{ runner.os }}-idf-v6.1-${{ github.sha }}
+          path: /var/cache/ccache
+          key: ccache-v2-${{ runner.os }}-idf-v6.1-${{ github.sha }}
 
   firmware:
     # The required check, and the reason the build above can be filtered at

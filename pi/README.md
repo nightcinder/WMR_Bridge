@@ -46,7 +46,7 @@ not loss (see `docs/PI_BRIDGE.md`).
 discovery probe before connecting:
 
 ```bash
-python3 tools/wifi_probe.py --host 192.168.1.10 --discover
+python3 tools/wifi_probe.py --host 192.0.2.10 --discover
 ```
 
 `--json-out PATH` writes the final summary as JSON. `--assert-gates` checks the
@@ -58,7 +58,7 @@ the bridge closes the connection mid-run, the summary is still written (with
 `disconnected` set) and the probe exits 3.
 
 ```bash
-python3 tools/wifi_probe.py --host 192.168.1.10 --duration 600 \
+python3 tools/wifi_probe.py --host 192.0.2.10 --duration 600 \
     --assert-gates --json-out sitting-p.json
 ```
 

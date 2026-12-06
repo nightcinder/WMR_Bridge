@@ -322,7 +322,7 @@ either way. `actions/checkout` uses full history so `git describe` can produce a
 version.
 
 The pull-request job keeps the ESP-IDF ccache in the Actions cache
-(`/root/.ccache`, `CCACHE_COMPILERCHECK=content`), so a warm run compiles only
+(`/var/cache/ccache`, `CCACHE_COMPILERCHECK=content`), so a warm run compiles only
 the files the PR touched, plus `esp_app_desc.c` (it carries the version): all
 three variants take 1 m 20 s instead of 5 m 45 s.
 A cache saved by a pull request is visible only to that pull request, so
