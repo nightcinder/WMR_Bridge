@@ -4,8 +4,9 @@
 Usage:
   python3 tools/check_public.py [path ...]     (default: every git-tracked file)
 
-Fails on private IPv4 addresses (except the RFC 5737 documentation ranges and loopback), personal home
-paths and credential-looking strings. Binary files are skipped. The exit status is 1 on any finding.
+Fails on private IPv4 addresses (except the RFC 5737 documentation ranges, loopback and CIDR network
+ranges), personal home paths and credential-looking strings. Binary files are skipped. The exit status
+is 1 on any finding and 2 on scanner/git error.
 """
 import argparse
 import ipaddress
@@ -28,7 +29,9 @@ WINDOWS_HOME = re.compile(
     r"\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)([A-Za-z0-9_][A-Za-z0-9._-]*)",
     re.IGNORECASE,
 )
-UNIX_HOME = re.compile(r"(?<![A-Za-z0-9_.)}~-])/(?:home|Users)/([A-Za-z0-9_][A-Za-z0-9._-]*)")
+UNIX_HOME = re.compile(
+    r"(?:/home|(?<![A-Za-z0-9_.)}~-])/Users)/([A-Za-z0-9_][A-Za-z0-9._-]*)"
+)
 ROOT_HOME = re.compile(r"(?<![A-Za-z0-9_.)}~-])/root(?:/[A-Za-z0-9._-]+|(?![A-Za-z0-9_.-]))")
 ALLOWED_USERS = {"user", "users", "example", "runner", "public"}
 TOKEN = re.compile(
@@ -80,16 +83,34 @@ def scan_text(text):
             if m.group(1).lower() not in ALLOWED_USERS:
                 yield lineno, "personal home path", m.group(0)
         for m in ROOT_HOME.finditer(line):
+            # Skip XML/HTML closing tags like </root>.
+            if (
+                m.group(0) == "/" + "root"
+                and m.start() > 0
+                and line[m.start() - 1] == "<"
+                and line[m.end():m.end() + 1] == ">"
+            ):
+                continue
             yield lineno, "personal home path", m.group(0)
         for m in TOKEN.finditer(line):
             yield lineno, "credential-like token", m.group(0)[:8] + "..."
 
 
 def git_files():
-    r = subprocess.run(["git", "ls-files", "-z"], capture_output=True)
+    try:
+        r = subprocess.run(["git", "ls-files", "-z"], capture_output=True)
+    except OSError as exc:
+        raise RuntimeError(f"git ls-files failed: {exc}") from exc
     if r.returncode != 0:
-        return []
-    return [f for f in r.stdout.decode("utf-8", "replace").split("\0") if f]
+        detail = r.stderr.decode("utf-8", "replace").strip()
+        msg = f"git ls-files failed (exit {r.returncode})"
+        if detail:
+            msg += f": {detail}"
+        raise RuntimeError(msg)
+    files = [f for f in r.stdout.decode("utf-8", "replace").split("\0") if f]
+    if not files:
+        raise RuntimeError("git ls-files returned no tracked files")
+    return files
 
 
 def scan_paths(paths):
@@ -110,7 +131,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Reject private data in this public repository.")
     ap.add_argument("paths", nargs="*", help="files to scan (default: every git-tracked file)")
     args = ap.parse_args(argv)
-    paths = args.paths or git_files()
+    if args.paths:
+        paths = args.paths
+    else:
+        try:
+            paths = git_files()
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     findings = scan_paths(paths)
     for path, lineno, kind, text in findings:
         print(f"FAIL {path}:{lineno} [S001] {kind}: {text}")

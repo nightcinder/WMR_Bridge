@@ -1,14 +1,19 @@
 """Regression tests for tools/check_public.py.
 
-Run: python tools/test_check_public.py -v
+Run: python3 -m unittest -v tools/test_check_public.py
 """
+import contextlib
+import io
 import os
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import check_public  # noqa: E402
 from check_public import scan_text  # noqa: E402
 
 
@@ -53,7 +58,16 @@ class PublicDataTests(unittest.TestCase):
         self.assertEqual(kinds("subnet 172.16.0.0/12."), [])
 
     def test_personal_paths_fail(self):
-        self.assertIn("personal home path", kinds("/home/" + "alice/config.json"))
+        unix_cases = (
+            "/home/" + "alice/config.json",
+            "/var/home/" + "alice/x",
+            "/export/home/" + "bob",
+            "/mnt/data/home/" + "alice",
+            "~/home/" + "alice",
+        )
+        for sample in unix_cases:
+            with self.subTest(sample=sample):
+                self.assertIn("personal home path", kinds(sample))
         self.assertIn("personal Windows home path", kinds(r"C:\Users" + r"\Alice\file.txt"))
 
     def test_forward_slash_windows_home_fails(self):
@@ -66,7 +80,13 @@ class PublicDataTests(unittest.TestCase):
         self.assertIn("personal home path", kinds("/Users/" + "alice/config.json"))
 
     def test_root_home_fails(self):
-        for sample in ("/" + "root/.ssh/id_rsa", "cd /" + "root"):
+        cases = (
+            "/" + "root/.ssh/id_rsa",
+            "cd /" + "root",
+            'homePath = "/' + 'root"',
+            "cat </" + "root",
+        )
+        for sample in cases:
             with self.subTest(sample=sample):
                 self.assertIn("personal home path", kinds(sample))
 
@@ -76,6 +96,7 @@ class PublicDataTests(unittest.TestCase):
         self.assertEqual(kinds("/Users/user/config.json"), [])
         self.assertEqual(kinds("/Users/$USER/config.json"), [])
         self.assertEqual(kinds("/Users/<user>/config.json"), [])
+        self.assertEqual(kinds("https://api.example.com/Users/alice"), [])
         self.assertEqual(kinds("$HOME/config.json"), [])
         self.assertEqual(kinds(r"C:\Users\<user>\file.txt"), [])
         self.assertEqual(kinds(r"C:\Users\Public\file.txt"), [])
@@ -84,6 +105,7 @@ class PublicDataTests(unittest.TestCase):
         self.assertEqual(kinds('ROOT="${BUILD_DIR}/root"'), [])
         self.assertEqual(kinds("root/root"), [])
         self.assertEqual(kinds("/rootfs/etc"), [])
+        self.assertEqual(kinds('<root status_code="200"></root>'), [])
 
     def test_credentials_fail(self):
         self.assertIn("credential-like token", kinds("token ghp_" + "a" * 30))
@@ -92,6 +114,46 @@ class PublicDataTests(unittest.TestCase):
 
     def test_normal_text_passes(self):
         self.assertEqual(kinds("The bridge listens on port 8788 and returns JSON."), [])
+
+    def test_git_files_fails_closed_on_error_and_empty(self):
+        failed = subprocess.CompletedProcess(
+            ["git", "ls-files", "-z"],
+            128,
+            stdout=b"",
+            stderr=b"fatal: not a git repository\n",
+        )
+        with mock.patch.object(check_public.subprocess, "run", return_value=failed):
+            with self.assertRaises(RuntimeError):
+                check_public.git_files()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = check_public.main([])
+            self.assertEqual(rc, 2)
+            self.assertIn("git ls-files", err.getvalue())
+
+        empty = subprocess.CompletedProcess(
+            ["git", "ls-files", "-z"],
+            0,
+            stdout=b"",
+            stderr=b"",
+        )
+        with mock.patch.object(check_public.subprocess, "run", return_value=empty):
+            with self.assertRaises(RuntimeError):
+                check_public.git_files()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = check_public.main([])
+            self.assertEqual(rc, 2)
+            self.assertIn("no tracked files", err.getvalue())
+
+        with mock.patch.object(check_public.subprocess, "run", side_effect=FileNotFoundError("git")):
+            with self.assertRaises(RuntimeError):
+                check_public.git_files()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = check_public.main([])
+            self.assertEqual(rc, 2)
+            self.assertIn("git ls-files", err.getvalue())
 
 
 if __name__ == "__main__":
