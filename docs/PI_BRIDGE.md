@@ -566,7 +566,7 @@ The installed probe path is `/opt/wmr-bridge/pi/tools/wifi_probe.py` (`pi/build_
 Because `/etc/wmr-bridge/token` is mode 0640, pass `--token-file /etc/wmr-bridge/token` with `sudo` if needed (`pi/tools/wifi_probe.py:378-389,409-414`):
 
 ```bash
-sudo python3 /opt/wmr-bridge/pi/tools/wifi_probe.py --host 192.168.1.10 --discover \
+sudo python3 /opt/wmr-bridge/pi/tools/wifi_probe.py --host 192.0.2.10 --discover \
     --token-file /etc/wmr-bridge/token \
     --duration 600 --assert-gates --json-out sitting-p.json
 ```
@@ -665,7 +665,7 @@ shipped the `0.3.23` package, `v0.3.24` shipped the `0.3.24` package, `v0.3.25` 
   "uplink": {
     "iface": "eth0",
     "kind": "ethernet",
-    "addresses": ["192.168.1.20"]
+    "addresses": ["192.0.2.20"]
   },
   "calibration": {
     "version": 1,

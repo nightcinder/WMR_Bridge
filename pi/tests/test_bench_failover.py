@@ -25,7 +25,7 @@ case "$*" in
         ;;
     "-o -4 addr show dev wlan0")
         [ -n "${NO_ADDR:-}" ] ||
-            printf '%s\\n' "2: wlan0    inet 192.168.1.50/24 brd 192.168.1.255 scope global wlan0"
+            printf '%s\\n' "2: wlan0    inet 192.0.2.50/24 brd 192.0.2.255 scope global wlan0"
         ;;
 esac
 exit 0
@@ -163,7 +163,7 @@ class BenchFailoverTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=self.log.read_text(encoding="utf-8"))
         text = self.log.read_text(encoding="utf-8")
         self.assertIn("T0 wlan0 up issued", text)
-        self.assertIn("T1 wlan0 IPv4 192.168.1.50/24 after ", text)
+        self.assertIn("T1 wlan0 IPv4 192.0.2.50/24 after ", text)
         self.assertIn("PASS: T1 - T0 = ", text)
 
 

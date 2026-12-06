@@ -4,7 +4,7 @@ On 2026-11-22, the paired bench (`wmr-bridge` `3970074`, `wmr-companion` `a9d2fa
 
 ## Evidence key and redaction
 
-All Bluetooth MAC addresses, link keys, tokens, and screenshots from the private `liesa` capture directory (`/home/liesa/agent-runs/ony-1313-3970074.IkxUAt3T/paired`) are omitted or replaced with `[Pi hci0]`, `[Controller L]`, `[Controller R]`, and `[Phone]`.
+All Bluetooth MAC addresses, link keys, tokens, and screenshots from the private `liesa` capture directory (`$HOME/agent-runs/ony-1313-3970074.IkxUAt3T/paired`) are omitted or replaced with `[Pi hci0]`, `[Controller L]`, `[Controller R]`, and `[Phone]`.
 
 - Repository citations use `path:line` at `WMR_Bridge` commit `3970074` and `wmr-companion` commit `a9d2fa5`.
 - Pi wall clocks in `paired/events.txt` ran about 1.37 s behind the Pixel wall clock.

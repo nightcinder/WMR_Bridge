@@ -127,3 +127,19 @@ jobs:
         with:
           sarif_file: semgrep.sarif
           category: semgrep
+
+  # Reject private IPv4 addresses, personal home paths, and credential-like
+  # strings before merge. Runs on every PR (including docs-only PRs) and on
+  # pushes to main.
+  public-check:
+    name: public-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Public scan unit tests
+        run: python3 -m unittest -v tools/test_check_public.py
+      - name: Public repo scan
+        run: python3 tools/check_public.py

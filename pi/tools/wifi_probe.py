@@ -11,8 +11,8 @@ grows a Wi-Fi transport, and for completing the P5/P6 checks in
 Examples::
 
     python3 tools/wifi_probe.py --host wmr-pi.local --stream batched
-    python3 tools/wifi_probe.py --host 192.168.1.10 --token-file /etc/wmr-bridge/token --duration 60
-    python3 tools/wifi_probe.py --host 192.168.1.10 --discover --assert-gates --json-out sitting-p.json
+    python3 tools/wifi_probe.py --host 192.0.2.10 --token-file /etc/wmr-bridge/token --duration 60
+    python3 tools/wifi_probe.py --host 192.0.2.10 --discover --assert-gates --json-out sitting-p.json
 """
 
 from __future__ import annotations
