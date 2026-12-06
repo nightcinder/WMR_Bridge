@@ -37,7 +37,7 @@ jobs:
       image: espressif/idf:v6.1
     timeout-minutes: 90
     env:
-      CCACHE_DIR: /root/.ccache
+      CCACHE_DIR: /var/cache/ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESS: "true"
       # Must match firmware.yml: the default mtime check is unstable across
@@ -56,10 +56,10 @@ jobs:
       - name: Restore the compiler cache
         uses: actions/cache/restore@v6
         with:
-          path: /root/.ccache
-          key: ccache-${{ runner.os }}-idf-v6.1-${{ github.sha }}
+          path: /var/cache/ccache
+          key: ccache-v2-${{ runner.os }}-idf-v6.1-${{ github.sha }}
           restore-keys: |
-            ccache-${{ runner.os }}-idf-v6.1-
+            ccache-v2-${{ runner.os }}-idf-v6.1-
 
       - name: Build all three variants
         env:
@@ -79,5 +79,5 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
-          path: /root/.ccache
-          key: ccache-${{ runner.os }}-idf-v6.1-${{ github.sha }}
+          path: /var/cache/ccache
+          key: ccache-v2-${{ runner.os }}-idf-v6.1-${{ github.sha }}
