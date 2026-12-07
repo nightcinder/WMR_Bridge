@@ -14,7 +14,9 @@ The host bridge:
   instead of the ESP32);
 - decodes reports and serves the same FF11 raw, FF12 decoded and FF14 batched
   payloads as the firmware;
-- carries them over a WebSocket on Wi-Fi instead of BLE GATT.
+- carries them over a WebSocket on Wi-Fi. It also serves the FF10 GATT service
+  and the HID gamepad over BlueZ BLE. On `hci_uart` and `serial` adapters, BLE
+  is provisioning-only by default and the stream stays on Wi-Fi.
 
 The full design, wire protocol, security notes, setup steps and hardware test
 plan are in [`docs/PI_BRIDGE.md`](../docs/PI_BRIDGE.md). The bring-up run sheet is `docs/runs/sheets/bench.md` (P1-P14 are in
@@ -27,7 +29,7 @@ New to the Pi? Read the simple-English beginner guide:
 
 ```bash
 cd pi
-python3 -m unittest discover -s tests -v          # 417 host tests
+python3 -m unittest discover -s tests -v          # 580 host tests
 python3 -m wmr_bridge --replay ../samples/controller_frames.txt --bind 127.0.0.1
 
 # in a second terminal
@@ -243,6 +245,9 @@ The daemon logs hand and client events:
 
 ## Status
 
-Host-tested only. It has not been run on a Raspberry Pi or with real
-controllers yet. The repository's existing hardware caveats still apply. The
-Wi-Fi link has its own measurement plan in `docs/PI_BRIDGE.md`.
+Host tests pass. The bridge ran on a Raspberry Pi 3B+ with real controllers on
+2026-11-18, from `v0.3.28-rc.1` to `v0.3.28-rc.2`. That run covered Part A
+steps 1 to 7 of the bench sheet. Boot and uplink passed. RIGHT report loss,
+decode CPU and BLE-to-TCP recovery failed their gates. The rest of the P1-P14
+checklist is open. See [the run report](../docs/runs/2026-11-18-pi-bench.md)
+and `docs/PI_BRIDGE.md`.

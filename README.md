@@ -1,27 +1,30 @@
 # WMR_Bridge
 
-The default bridge is ESP32 firmware built on [BTstack](https://github.com/bluekitchen/btstack).
-It connects to two Windows Mixed Reality motion controllers,
-PlayStation VR2 Sense controllers or Nintendo Switch Joy-Con/Pro controllers
-(searched for by default; never run on a controller) over Classic Bluetooth. It forwards their input to an Android phone
-over a custom BLE GATT service. The input can go as raw frames (FF11), as decoded
-IMU and input records (FF12), or as batches of those records (FF14). The phone side
-is the companion app [wmr-companion](https://github.com/nightcinder/wmr-companion).
-The overall state, hardware results and roadmap are in its
-[docs/STATUS.md](https://github.com/nightcinder/wmr-companion/blob/main/docs/STATUS.md).
+[![host-tests](https://github.com/nightcinder/WMR_Bridge/actions/workflows/host-tests.yml/badge.svg)](https://github.com/nightcinder/WMR_Bridge/actions/workflows/host-tests.yml)
+[![firmware](https://github.com/nightcinder/WMR_Bridge/actions/workflows/firmware.yml/badge.svg)](https://github.com/nightcinder/WMR_Bridge/actions/workflows/firmware.yml)
 
-A second, supported Linux / Raspberry Pi host bridge is in [`pi/`](pi/README.md).
-It uses BlueZ for Classic Bluetooth and replaces BLE with a WebSocket on 5 GHz Wi-Fi,
-while sending the same FF11/FF12/FF14 payloads. See
-[docs/PI_BRIDGE.md](docs/PI_BRIDGE.md) (P1-P14) and the 12-step run sheet
-docs/runs/sheets/bench.md. Both the ESP32-over-BLE
-firmware (default) and the Pi-over-Wi-Fi daemon are supported first-class bridge
-targets. The Pi bridge ran on a Pi 3B+ on 2026-11-18, from `v0.3.28-rc.1` to
-`v0.3.28-rc.2`, the
-first hardware run since `v0.3.23`. Steps 1 to 7 of the sheet ran, with mixed
-results, and the ESP32 steps were parked by the owner
-([run report](docs/runs/2026-11-18-pi-bench.md)). The ESP32
-firmware has the bench runs recorded below.
+WMR_Bridge connects two motion controllers to an Android phone or a PC. It has
+two builds:
+
+- **ESP32 firmware (default).** The firmware is the Bluetooth HID host. It
+  connects to the controllers over Classic Bluetooth and sends their input to
+  the phone over Bluetooth Low Energy (BLE).
+- **Linux / Raspberry Pi bridge.** The Pi build uses BlueZ as the Bluetooth HID
+  host. It sends the same input over a WebSocket on 5 GHz Wi-Fi.
+
+The bridge supports three controller families:
+
+- Windows Mixed Reality (WMR) motion controllers
+- PlayStation VR2 Sense controllers
+- Nintendo Switch Joy-Con and Pro controllers
+
+The bridge finds the controllers by their Bluetooth names. It does not run on
+the controllers.
+
+The phone app is
+[wmr-companion](https://github.com/nightcinder/wmr-companion). The overall
+project state, hardware results and roadmap are in
+[docs/STATUS.md](https://github.com/nightcinder/wmr-companion/blob/main/docs/STATUS.md).
 
 ```
  WMR LEFT  --\  Classic Bluetooth HID                       BLE GATT notifications
@@ -29,91 +32,87 @@ firmware has the bench runs recorded below.
  WMR RIGHT --/  46/79-byte frames     bounded queue          service FF10 / characteristic FF11
 ```
 
-The raw stream (FF11) is a raw pipe. Each controller frame goes to the phone
-byte-for-byte, with per-hand sequence numbers. The decoded stream (FF12) carries
-56-byte records with the sensor clock (`device_ticks`), gyro, accel, buttons, stick,
-trackpad, trigger and battery. It sends raw IMU values, not a quaternion. Neither
-stream filters or calibrates. Orientation fusion runs on the phone. The two streams
-are mutually exclusive per connection, and so is the batched stream (FF14). The app
-uses FF14. A controller configuration block (FF13, read from the controllers and
-served to the phone) and an echo characteristic for round-trip timing (FF15) are also
-implemented. See [docs/PROTOCOL.md](docs/PROTOCOL.md).
-
-> Project status: experimental, partly verified. Both streams work in bench
-> tests with two controllers and a phone. The app shows correct 3D orientation
-> from FF12 (checked visually, user-reported). Controller-to-ESP32 report loss
-> (about 9 to 13 % with no phone connected, about 19 % per controller with both
-> connected and a phone streaming FF14, user-reported; one controller alone lost
-> about 0.5 % (LEFT) and 10.8 % (RIGHT)) is the main open problem. Contention for
-> the ESP32 radio is the working hypothesis, not proven. See [docs/DECODING.md](docs/DECODING.md)
-> and the run records in [docs/runs/](docs/runs/README.md). Many checks in
-> [docs/TESTING.md](docs/TESTING.md) have not been run. Read
-> [What is and is not tested](#what-is-and-is-not-tested) before relying on it.
+> **Status: experimental, partly verified.** The raw and decoded streams work in
+> bench tests with two controllers and a phone. The app shows correct 3D orientation
+> from the decoded stream (FF12), checked by eye. Controller-to-ESP32 report
+> loss is the main open problem: about 9 to 13 % with no phone connected, and
+> about 19 % per controller when both controllers and a phone stream at once
+> (user-reported). One controller alone lost about 0.5 % (LEFT) and 10.8 %
+> (RIGHT). Radio contention inside the ESP32 is the working hypothesis, not a
+> proven cause. Many checks in [docs/TESTING.md](docs/TESTING.md) have not been
+> run. Read [What is tested](#what-is-tested) before you rely on it.
 
 ## What it does
 
-- Controllers. The firmware acts as the Bluetooth HID host for two controllers
-  (LEFT and RIGHT). They are found by their Bluetooth names (`Motion controller - Left` /
-  `- Right`, `PlayStation VR2 Sense Controller (L)` / `(R)`, or `Joy-Con (L)` /
-  `(R)`; a `Pro Controller` pairs as LEFT) and remembered by
-  address and model in NVS ([docs/DISCOVERY.md](docs/DISCOVERY.md); not yet run on
-  hardware). Controllers reconnect to the ESP32 on their own (incoming connection).
-  The console can also connect outwards. Each hand has its own connection state.
-- Frames. A WMR controller sends 46-byte input reports (`A1`, report ID `01`,
-  44 payload bytes) at roughly 150-180 reports per second per hand in the one
-  run that was measured. A PSVR2 Sense controller sends `A1 31` reports of
-  exactly 79 bytes. A Switch controller sends `A1 30` reports of 50 bytes, each
-  with three IMU samples. All are forwarded raw, and all decode into FF12/FF14
-  ([docs/PSVR2.md](docs/PSVR2.md), [docs/SWITCH.md](docs/SWITCH.md)).
-- Queue. Frames from both hands go into one bounded FIFO (256 frames). If it
-  fills, the newest frame is dropped and counted.
-- BLE. The ESP32 advertises as `WMR Bridge`. The phone must pair and bond
-  (LE Secure Connections). Every data characteristic refuses an unbonded central.
-  When the phone subscribes to FF11, frames are sent as BLE notifications,
-  fragmented to fit the negotiated ATT MTU (one notification per frame when the
-  MTU is large). When it subscribes to FF12 instead (MTU 59 or more), each report
-  is decoded and sent as one 56-byte record. Only one of the two can be enabled at
-  a time.
-- Sequence numbers. Every frame gets a per-hand sequence number when it arrives,
-  whether or not it is delivered. The phone can detect loss by looking for gaps.
-- Statistics. A line every 5 s shows queue depth, negotiated MTU, and per hand
-  received/sent/dropped/offline/purged counts and rates.
-- Console. Serial keys connect/disconnect each controller, print status, and
-  (manually) delete a stored Bluetooth bond.
+- **Controllers.** The firmware is the Bluetooth HID host for two controllers,
+  LEFT and RIGHT. It finds them by the Bluetooth names `Motion controller -
+  Left` / `- Right`, `PlayStation VR2 Sense Controller (L)` / `(R)`, or
+  `Joy-Con (L)` / `(R)`. A `Pro Controller` pairs as LEFT. The bridge stores
+  each address and model in NVS (non-volatile storage). Controllers reconnect
+  to the ESP32 on their own. The console can also connect outwards. Each hand
+  has its own connection state. See [docs/DISCOVERY.md](docs/DISCOVERY.md).
+- **Frames.** A WMR controller sends 46-byte input reports (`A1`, report ID
+  `01`, 44 payload bytes) at about 150 to 180 reports per second per hand. A
+  PSVR2 Sense controller sends `A1 31` reports of 79 bytes. A Switch controller
+  sends `A1 30` reports of 50 bytes with three IMU samples each. The bridge
+  forwards every report and can decode all three into FF12 and FF14. See
+  [docs/PSVR2.md](docs/PSVR2.md) and [docs/SWITCH.md](docs/SWITCH.md).
+- **Queue.** Frames from both hands go into one FIFO queue of 256 frames. If
+  the queue fills, the newest frame is dropped and counted.
+- **Streams.** The raw stream (FF11) sends each frame byte for byte. The decoded
+  stream (FF12) sends 56-byte records with the sensor clock (`device_ticks`),
+  gyro, accel, buttons, stick, trackpad, trigger and battery. It sends raw IMU
+  values, not a quaternion. The batched stream (FF14) packs up to 9 records into
+  one notification. The app uses FF14. The three streams are mutually exclusive
+  per connection. The bridge does not filter or calibrate either stream.
+  Orientation fusion runs on the phone. See
+  [docs/PROTOCOL.md](docs/PROTOCOL.md).
+- **BLE link.** The ESP32 advertises as `WMR Bridge`. A phone must pair and bond
+  with LE Secure Connections. Every data characteristic refuses an unbonded
+  central device. Only one phone is served at a time.
+- **HID gamepad.** The ESP32 also exposes the controllers as a standard
+  Bluetooth HID gamepad on service `0x1812`. Android can use it as an input
+  device with no app installed. See [docs/HID_GAMEPAD.md](docs/HID_GAMEPAD.md).
+- **Sequence numbers.** Every frame gets a per-hand sequence number when it
+  arrives, whether or not the bridge delivers it. The phone can detect loss by
+  looking for gaps.
+- **Statistics.** A line every 5 s shows queue depth, the negotiated MTU
+  (maximum transmission unit), and per-hand received, sent, dropped, offline
+  and purged counts and rates.
+- **Console.** Serial keys connect and disconnect each controller, print status
+  and reset stored Bluetooth bonds.
 
-The default firmware build operates in the dual-controller topology described above
-(two controllers connected to one ESP32 bridge). A single-hand / multi-bridge
-topology (one ESP32 bridge per hand) is also supported via compile-time flags
-(`WMR_CFG_BRIDGE_HANDS=1` for LEFT only, `2` for RIGHT only) and advertised BLE
-name suffixes (`WMR Bridge L` / `WMR Bridge R`, via `WMR_CFG_BLE_NAME`). In
-single-hand mode, inquiry, incoming connections, outgoing connections, and address
-persistence are gated strictly to the designated hand. This topology is untested
-on hardware. The BLE GATT protocol, record formats, and characteristics are
-identical. See [docs/PROTOCOL.md](docs/PROTOCOL.md).
+The default build runs both hands on one ESP32. A single-hand topology also
+works: one ESP32 per hand, selected at compile time with
+`WMR_CFG_BRIDGE_HANDS=1` (LEFT only) or `2` (RIGHT only), and advertised as
+`WMR Bridge L` or `WMR Bridge R` with `WMR_CFG_BLE_NAME`. In single-hand mode,
+inquiry, incoming connections, outgoing connections and address storage are
+limited to the chosen hand. The BLE protocol and record formats do not change.
+This topology is untested on hardware.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `src/` | The firmware: controller handling, BLE transport, protocol, queue, console, init |
+| `src/` | Firmware: controller handling, BLE transport, protocol, queue, console, init |
 | `wmr_bridge.gatt` | GATT database |
-| `tests/`, `samples/` | Host unit tests (protocol, queue, decoder, FF14 batching, FF15 echo, FF13 config, discovery, diagnostics, status LED, phone-link security); sample frames |
-| `tools/` | PC-side capture (`capture_ble.py`, needs hardware and `bleak`) and rotation analysis (`analyze_capture.py`); see [docs/DECODING.md](docs/DECODING.md) |
-| `tools/firmware/` | One-command build, packaging and flash (`build.py`) plus the browser-flasher manifest logic; see [docs/FLASHING.md](docs/FLASHING.md) |
-| `pi/` | Linux / Raspberry Pi host bridge over Wi-Fi: BlueZ hidraw source, WebSocket transport, decoder and host tests; see [docs/PI_BRIDGE.md](docs/PI_BRIDGE.md) |
-| `integration/` | The one BTstack file that must be replaced to build this (`main-CMakeLists.txt`, plus a diff) |
-| `docs/` | Build, flashing, protocol, Android, counters, security, BLE UUID migration, reconnect/queue, controller discovery, PSVR2, Switch, battery life and packet-loss/prediction investigations, testing, refactor notes |
+| `tests/`, `samples/` | Host unit tests and sample frames |
+| `tools/` | PC capture (`capture_ble.py`), rotation analysis (`analyze_capture.py`) and a tester-bundle tool (`triage_bundle.py`) |
+| `tools/firmware/` | One-command build, package and flash (`build.py`) plus the browser-flasher manifest logic |
+| `pi/` | Linux / Raspberry Pi bridge: BlueZ source, WebSocket transport, decoder, packaging and host tests |
+| `integration/` | The one BTstack file to replace for a manual build |
+| `docs/` | Build, flashing, protocol, Android, counters, security, BLE migration, reconnect, discovery, PSVR2, Switch, battery, prediction and testing notes |
 
-Module responsibilities, in brief: `wmr_controller` (HID side), `wmr_transport`
-(BLE side, queue pump), `wmr_protocol` and `wmr_queue` (pure C, no BTstack,
-unit-tested), `wmr_console`, `wmr_bridge_main` (init and event routing only),
-`wmr_config.h` (all tunables).
+The pure C modules `wmr_protocol` and `wmr_queue`, and the decoders, do not
+depend on BTstack. The host tests cover them without hardware.
+`wmr_bridge_main` only starts the system and routes events. All tunables live in
+[src/wmr_config.h](src/wmr_config.h).
 
-## Build and flash
+## Build the firmware
 
-This repo is not standalone. It builds inside the BTstack ESP32 port, with one
-BTstack file replaced. The one-command path does that setup for you and writes a
-browser-installable image ([docs/FLASHING.md](docs/FLASHING.md)):
+The firmware is not a standalone project. It builds inside the BTstack ESP32
+port, with one BTstack file replaced. The one-command build does that setup and
+writes a browser-installable image. It needs ESP-IDF and Python 3.
 
 ```powershell
 # Windows PowerShell: load ESP-IDF once per terminal
@@ -127,125 +126,166 @@ python3 tools/firmware/build.py --idf-export ~/esp/esp-idf/export.sh --flash /de
 ```
 
 The first run clones the pinned BTstack commit into `.fw-build/`. Later runs
-reuse it. The output in `dist/` includes the bootloader, partition table,
-application and merged factory images, plus a browser flasher page. The browser
-manifest writes the three separate images at offsets `0x1000`, `0x8000` and
-`0x10000`. It does not write NVS (`0x9000`-`0xFFFF`), so a reflash with
-"Erase device" unchecked keeps the stored pairings. `0.3.28` is the latest full release. See [CHANGELOG.md](CHANGELOG.md) for release notes.
-To flash without ESP-IDF, use the hosted browser installer at
-<https://nightcinder.github.io/WMR_Bridge/>, which serves all three variants,
-or the Pi setup page at <https://nightcinder.github.io/WMR_Bridge/pi.html>. The
-installer is redeployed on every `v*` tag, so it serves the newest tagged
-build, currently the `0.3.28` images. The
-[GitHub release](https://github.com/nightcinder/WMR_Bridge/releases/latest)
-stays on the latest full release (`0.3.28`) and carries the three merged factory
-images and the three application images;
-the per-variant bootloader and partition images stay in the workflow artifacts.
-For a local build, serve
-`dist/` over
-HTTP. Details are in [docs/FLASHING.md](docs/FLASHING.md).
+reuse it. The build is tested with ESP-IDF v6.1 and BTstack commit
+`e38553977a25`. The BTstack commit is pinned in
+[tools/firmware/build.py](tools/firmware/build.py); the ESP-IDF image is pinned
+in the [firmware workflow](.github/workflows/firmware.yml).
 
-For one hand per bridge (or single-hand testing on a single board), add
-`--variant left` or `--variant right`. `--variant both` is the default and is
-unchanged. See [Two bridges](docs/FLASHING.md#two-bridges-one-hand-each).
+The output in `dist/` has the bootloader, partition table, application and
+merged factory images for all three variants, plus a browser flasher page. The
+browser manifest writes the three images at offsets `0x1000`, `0x8000` and
+`0x10000`. It does not write NVS (`0x9000` to `0xFFFF`), so a reflash with
+"Erase device" unchecked keeps the stored pairings.
+
+For one hand per bridge, add `--variant left` or `--variant right`.
+`--variant both` is the default.
+
+To flash without ESP-IDF, use the hosted browser installer at
+<https://nightcinder.github.io/WMR_Bridge/> for the firmware, or
+<https://nightcinder.github.io/WMR_Bridge/pi.html> for the Pi bridge. The
+installer is redeployed on every `v*` tag and serves the newest tagged build.
+The latest full release is `0.3.28`; see [CHANGELOG.md](CHANGELOG.md). The
+[GitHub release](https://github.com/nightcinder/WMR_Bridge/releases/latest)
+carries the three merged factory images, the three application images, the Pi
+`.deb`, the Pi installer, `SHA256SUMS` and its signature. Per-variant
+bootloader and partition images stay in the workflow artifacts.
+
+For a manual build, put this repo at `<btstack>/wmr_bridge`, copy
+`integration/main-CMakeLists.txt` over `port/esp32/main/CMakeLists.txt`, then
+build `EXAMPLE=wmr_bridge` with `idf.py` from `port/esp32`. The full steps are
+in [docs/BUILD_WINDOWS.md](docs/BUILD_WINDOWS.md).
 
 ### Status LED
 
-The firmware drives one addressable RGB LED (WS2812/NeoPixel) and shows which
-controllers are connected: red = none, yellow = left only, blue = right only,
-green = both. Connect the LED's data line to GPIO 4, plus 5 V and GND. The LED is
-red at boot until a controller connects.
+The firmware drives one addressable RGB LED (WS2812/NeoPixel). The colour shows
+which controllers are connected: red = none, yellow = LEFT only, blue = RIGHT
+only, green = both. The LED is red at boot until a controller connects. Connect
+the data line to GPIO 4, plus 5 V and GND.
 
-A classic ESP32 devkit usually has no addressable LED on board, so this assumes
-an external WS2812. The prebuilt images drive a second data line on GPIO 27, the
-onboard SK6812 of an M5Stack ATOM Lite. The same image lights either board. A
-pin with nothing wired only sees one short frame per 250 ms poll. The monitor
+A classic ESP32 devkit has no addressable LED on board, so this assumes an
+external WS2812. The prebuilt images also drive a second data line on GPIO 27,
+the onboard SK6812 of an M5Stack ATOM Lite. The same image lights either board.
+A pin with nothing wired sees only one short frame per 250 ms poll. The monitor
 prints `LED: WS2812 on GPIO 4 27` at boot and `LED: red|yellow|blue|green` when
-the colour changes. A missing first line means the driver did not start.
+the colour changes. A missing first line means the LED driver did not start.
 
-If your LED is wired elsewhere, pass the pin at build time:
+To use another pin, pass it at build time:
 `EXTRA_CFLAGS="-DWMR_CFG_STATUS_LED_GPIO=5"` (PowerShell:
 `$env:EXTRA_CFLAGS = "-DWMR_CFG_STATUS_LED_GPIO=5"`). Add
-`-DWMR_CFG_STATUS_LED_GPIO_ALT=-1` when that is the only LED you drive. Set
-`-DWMR_CFG_STATUS_LED=0` to build without one. The colour follows the connected
-controllers, not the stored pairings. A single-hand build only shows red until its
-hand connects, then that hand's colour.
+`-DWMR_CFG_STATUS_LED_GPIO_ALT=-1` when that is the only LED. Set
+`-DWMR_CFG_STATUS_LED=0` to build without an LED. The colour follows connected
+controllers, not stored pairings. A single-hand build stays red until its hand
+connects.
 
-The manual steps remain in [docs/BUILD_WINDOWS.md](docs/BUILD_WINDOWS.md).
-Short version: put this repo at `<btstack>\wmr_bridge`, copy
-`integration\main-CMakeLists.txt` over `port\esp32\main\CMakeLists.txt`, then
-build `EXAMPLE=wmr_bridge` with `idf.py` from `port\esp32`.
+## Use the firmware
 
-Tested with: ESP-IDF v6.1 (`fff9895c82d7`), BTstack `e38553977a25`, ESP32 rev v1.1
-(2 MB flash), Windows 11. `compile_gatt.py` must be run through Python explicitly.
-On the author's Windows machine, running it directly started Node.js. The supplied
-CMake file already does this.
+1. Flash the board and open the serial monitor. You should see
+   `BLE advertising: WMR Bridge (FF11 raw stream, FF12 decoded stream, FF14 batched decoded stream, FF15 echo, FF13 config block, FF17 control)`.
+2. Pair the controllers. Controllers that are already paired connect on their
+   own when you turn them on. On a first flash, use the **Pair your
+   controllers** panel on the web flasher page. Click **Connect to bridge**
+   (Chrome or Edge, over USB at 115200 baud), then click **Pair** on the Left
+   card and the Right card.
 
-## Using it
+   Put each controller in pairing mode before you click **Pair**: turn it on
+   with the front Windows button, then hold the small pairing button inside the
+   battery compartment until the LEDs pulse slowly. The packet counter on the
+   card must start to climb. The bridge finds the controllers by name, stores
+   their addresses, and reconnects to them later.
 
-1. Flash and open the monitor. You should see `BLE advertising: WMR Bridge (FF11 raw stream, FF12 decoded stream, FF14 batched decoded stream)`.
-2. Pair the controllers. Already paired controllers connect on their own when you
-   power them on. For a first flash, use the **Pair your controllers** panel on
-   the web flasher page. Click **Connect to bridge** (Chrome or Edge, over USB at
-   115200 baud), then click **Pair** on the Left card and on the Right card.
-   Before you click Pair, put the controller in pairing mode: turn it on with the
-   front Windows button, then hold the small pairing button inside the battery
-   compartment until the LEDs pulse slowly. The packet counter on each card must
-   start to climb. The bridge
-   finds the controllers by name, stores their addresses, and later they
-   reconnect on their own. If a card shows **Not paired** or **Not connected**,
-   press **Retry**. If it shows **Needs attention**, follow the note on that
-   card: disconnect the controller and press **Pair** again, or click **Open log**.
-   If the bridge still has an older controller saved for that hand, press
-   **Forget saved controllers** and pair again. The raw log stays hidden behind
-   the **Open log** button. Without Web Serial, open a serial monitor at 115200
-   baud instead: put the controllers in pairing mode within a minute of first
-   boot; later, `d` starts discovery for a hand without an address, `F` forgets
-   the stored addresses, and `l`/`r` reconnect a known controller. See
+   If a card shows **Not paired** or **Not connected**, press **Retry**. If it
+   shows **Needs attention**, follow the note on the card: disconnect the
+   controller and press **Pair** again, or click **Open log**. If the bridge
+   holds an older controller for that hand, press **Forget saved controllers**
+   and pair again.
+
+   Without Web Serial, open a serial monitor at 115200 baud. Put the
+   controllers in pairing mode within a minute of first boot. Later, `d` starts
+   discovery for a hand without an address, `F` forgets the stored addresses,
+   and `l` / `r` reconnect a known controller. See
    [docs/DISCOVERY.md](docs/DISCOVERY.md).
-3. On the Android phone: connect to `WMR Bridge` and accept the pairing dialog
-   (the bridge requires LE Secure Connections and bonding; it appears once per
-   phone, then the phone re-encrypts on later connections). Then request the MTU
-   517 (the app does; the smallest MTU FF14 batching accepts is 61). Request
-   High connection priority. Enable notifications on one of `FF11`, `FF12` or
-   `FF14` (only one at a time).
-   Repeat all of this after every reconnect. See [docs/ANDROID.md](docs/ANDROID.md).
-4. Read the statistics lines. `rate_tx` should match `rate_rx`. `drop` should stay
-   flat. `q` should stay near zero.
+3. On the Android phone, connect to `WMR Bridge` and accept the pairing dialog.
+   The bridge requires LE Secure Connections and bonding. The dialog appears
+   once per phone, then the phone re-encrypts on later connections. Request MTU
+   517 (the app does; FF14 needs at least 61). Request high connection
+   priority. Enable notifications on one of `FF11`, `FF12` or `FF14`; only one
+   stream can run at a time. Repeat this after every reconnect. See
+   [docs/ANDROID.md](docs/ANDROID.md).
+4. Read the statistics lines. `rate_tx` should match `rate_rx`. `drop` should
+   stay flat. `q` should stay near zero.
 
-Console keys: `l`/`c` connect LEFT, `r` connect RIGHT, `L`/`R` disconnect, `s`
-status and counters, `v` firmware version, `?` help, `d` discovery, `F` forget
-stored controller addresses, `k`/`K` bond reset LEFT/RIGHT (deletes the ESP32's
-stored link key for that controller only; manual, refused while connected),
-`P` phone bond reset (deletes all bonded BLE phones; refused while a phone is
-connected), `b` all controller link keys.
+Console keys:
 
-### Reading the monitor
+| Key | Action |
+| --- | --- |
+| `l` or `c` | Connect LEFT |
+| `r` | Connect RIGHT |
+| `L` / `R` | Disconnect LEFT / RIGHT |
+| `s` | Print status and counters |
+| `v` | Print firmware version |
+| `?` | Print help |
+| `d` | Start discovery |
+| `F` | Forget stored controller addresses |
+| `k` / `K` | Delete the stored link key for LEFT / RIGHT; refused while connected |
+| `P` | Delete all bonded BLE phones; refused while a phone is connected |
+| `b` | Delete all stored controller link keys |
 
-Firmware logs one format (seconds with a millisecond fraction, one-letter level,
-six-char tag):
+### Read the monitor
+
+The firmware logs one line per event: seconds since boot with a millisecond
+fraction, a one-letter level, a short tag, then the message.
 
 ```
 [    12.345] I pair   LEFT ready: HID descriptor received (model WMR)
 [    12.980] W pair   RIGHT authentication failed: authentication failed (link key mismatch) (0x05); remove the controller's old pairing or press k/K for a bond reset
 ```
 
-Tags: `boot`, `pair`, `link`, `psvr2`, `stagger`, `ff13` (plus older `BLE`/`FF`
-lines not yet converted). Read the `pair` tag for pairing problems. Discovery
-ends with a per-hand summary: ready / waiting for descriptor / known but
-disconnected / not paired with next action. When a controller will not pair, look
-for `link key mismatch` (0x05), `PIN or key missing` (0x06) or `remote user
-terminated` (0x13). The line already states the next step (remove the old pairing
-or press `k`/`K` for a bond reset). See [docs/DISCOVERY.md](docs/DISCOVERY.md).
+Tags are `boot`, `pair`, `link`, `psvr2`, `switch`, `stagger` and `ff13`. Read
+the `pair` tag when a controller will not pair. Discovery ends with a per-hand
+summary: ready, waiting for descriptor, known but disconnected, or not paired
+with the next action. Common errors are `link key mismatch` (0x05), `PIN or key
+missing` (0x06) and `remote user terminated` (0x13). The line already states
+the next step: remove the old pairing, or press `k` / `K` for a bond reset. See
+[docs/DISCOVERY.md](docs/DISCOVERY.md).
 
-## Linux / Raspberry Pi host bridge (Wi-Fi)
+## BLE interface
 
-The firmware in `src/` is the default. A supported second target in
-[`pi/`](pi/README.md) instead runs on a Linux machine with Bluetooth Classic and
-a 5 GHz Wi-Fi adapter (a Raspberry Pi 4 or 5 is the reference). BlueZ owns the
-Classic HID host side. The bridge reads `/dev/hidraw*`, decodes reports, and
-serves the same FF11/FF12/FF14 payloads over a WebSocket. This removes BLE
-airtime from the phone link without changing the companion app's parsers.
+Service `0000FF10-0000-1000-8000-00805F9B34FB`:
+
+| Characteristic | UUID | Properties |
+| --- | --- | --- |
+| Raw stream | `0000FF11-...` | read, notify |
+| Decoded stream | `0000FF12-...` | notify (56-byte records) |
+| Batched decoded stream | `0000FF14-...` | notify (up to 9 records at MTU 517) |
+| Controller config block | `0000FF13-...` | read, write, notify (496-byte windows, CRC-32) |
+| Echo | `0000FF15-...` | write without response, notify (4-byte request, 20-byte answer) |
+| Firmware version | `0000FF16-...` | read (UTF-8 string) |
+| Control and status v2 | `0000FF17-...` | read, write, notify |
+
+The `-...` UUIDs expand to `-0000-1000-8000-00805F9B34FB`. The firmware also
+serves the HID gamepad on service `0x1812` on the same link.
+
+Each FF11 notification starts with a 12-byte little-endian header (`'R'`, hand,
+u32 sequence, u16 total length, u16 offset, u16 chunk length), then one chunk
+of the frame. A read of FF11 returns a 16-byte status record. FF13, FF15 and
+FF17 work independently of the FF11/FF12/FF14 stream choice. The exact layout,
+fragmentation and reassembly rules are in
+[docs/PROTOCOL.md](docs/PROTOCOL.md). The FF10 UUIDs are experimental and not
+registered. The plan for project-owned 128-bit UUIDs is in
+[docs/BLE_MIGRATION.md](docs/BLE_MIGRATION.md). Firmware-to-app compatibility is
+in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+## Linux / Raspberry Pi bridge
+
+The firmware in `src/` is the default. A second supported target in
+[`pi/`](pi/README.md) runs on a Linux machine with Bluetooth Classic and a
+5 GHz Wi-Fi adapter. A Raspberry Pi 4 or 5 is the reference. BlueZ owns the
+Classic HID host side. The bridge reads `/dev/hidraw*`, decodes the reports, and
+serves the same FF11, FF12 and FF14 payloads over a WebSocket. It can also
+serve the FF10 GATT service and the HID gamepad over BlueZ BLE. On `hci_uart`
+and `serial` adapters, BLE is provisioning-only by default and the stream runs
+on Wi-Fi. This keeps BLE airtime off the phone link without changing the
+companion app's parsers.
 
 ```bash
 cd pi
@@ -254,237 +294,199 @@ python3 -m wmr_bridge --replay ../samples/controller_frames.txt   # no hardware
 python3 tools/wifi_probe.py --stream batched                      # second terminal
 ```
 
-The `0.1.0` release adds `--hand left|right` for one Pi per hand, optional mDNS
-advertisement (`--advertise-mdns`), a udev rule for `/dev/hidraw*` access and a
-self-contained `pi/install.sh` installer for a systemd service.
-`--replay-once` stops after one replay pass.
-
-For live use, the bridge pairs controllers on its own: put a controller in pairing
+`--hand left|right` runs one Pi per hand. `--advertise-mdns` advertises the
+bridge on the local network. `--replay-once` stops after one replay pass. For
+live use, the bridge pairs controllers on its own: put a controller in pairing
 mode and it pairs, trusts and connects. `python3 -m wmr_bridge --list` shows the
-hidraw nodes. Full setup, the wire protocol, security notes and the
-hardware test checklist are in [docs/PI_BRIDGE.md](docs/PI_BRIDGE.md). The
-first-sitting bring-up procedure is in
-docs/runs/sheets/bench.md and P1-P14 are in [docs/PI_BRIDGE.md](docs/PI_BRIDGE.md). The `pi/` tree
-builds the installable package `wmr-bridge_<version>_all.deb` plus a piped
-`install.sh` that fetches and verifies the release `.deb`. The
-`wmr-pi-bridge-0.1.0.tar.gz` asset on the v0.1.0 GitHub release is the only old
-packaged Pi tarball. Releases cut by the current workflow attach the `.deb`,
-`install.sh`, `SHA256SUMS` and `SHA256SUMS.minisig` alongside the three merged
-factory images and the three application images;
-the per-variant bootloader and partition images stay in the workflow
-artifacts. Older tags published different asset lists, and any tarball stays a
-local build from `pi/build_package.sh`. The one-line install works from
-`releases/latest/download/install.sh` and needs `apt-get`. The Pi setup page on
-GitHub Pages is at <https://nightcinder.github.io/WMR_Bridge/pi.html>.
+hidraw nodes. Full setup, the wire protocol, security notes and the hardware
+test checklist are in [docs/PI_BRIDGE.md](docs/PI_BRIDGE.md). The bring-up sheet
+is `docs/runs/sheets/bench.md`.
 
-The companion app shows the Pi bridge version. A companion build that
-implements the upgrade trigger described below also offers an upgrade when a
-newer release exists; a build without it shows the version and an update
-notice only.
-`hello.version` (and `status.version`) is the Pi package version;
-`wmr-bridge --version` prints the same string. An authenticated WebSocket
-client sends `{"type":"upgrade"}`. The daemon writes an empty
-`/var/lib/wmr-bridge/upgrade.trigger`, and `wmr-bridge-upgrade.path` starts the
-root `wmr-bridge-upgrade.service`, which runs
+The `pi/` tree builds an installable package,
+`wmr-bridge_<version>_all.deb`, plus an `install.sh` that fetches and verifies
+the release `.deb`:
+
+```bash
+pi/build_package.sh
+pi/build_deb.sh
+pi/tools/verify_package.sh dist/wmr-bridge-<version>.tar.gz
+```
+
+Releases attach the `.deb`, `install.sh`, `SHA256SUMS` and
+`SHA256SUMS.minisig`. The one-line install works from
+`releases/latest/download/install.sh` and needs `apt-get`. See
+[docs/RPI_INSTALL_GUIDE.md](docs/RPI_INSTALL_GUIDE.md).
+
+The companion app shows the Pi bridge version. `hello.version` and
+`wmr-bridge --version` print the same string. An authenticated WebSocket client
+can send `{"type":"upgrade"}`. The daemon writes an empty
+`/var/lib/wmr-bridge/upgrade.trigger`. The root unit
+`wmr-bridge-upgrade.path` starts `wmr-bridge-upgrade.service`, which runs
 `/opt/wmr-bridge/pi/install.sh --upgrade`. That fetches the latest release,
-verifies `SHA256SUMS.minisig` against the pinned minisign key, verifies the
-`.deb` against `SHA256SUMS`, installs it and restarts the service. The daemon
-runs as `wmr` and cannot install packages: the trigger carries no data, the
-unit clears the release-selection variables and runs only the root-owned
-installed copy, and `hello.upgradeCapable` is false on a tokenless bridge or
-when the state directory is missing. Releases up to 0.3.23 (0.3.19 and older
-included) ship no upgrade unit; they need the one-line `sudo` installer once,
-which a companion build with trigger support shows in place of the upgrade
-button. Running it installs the units for later app-triggered upgrades.
+checks `SHA256SUMS.minisig` against the pinned minisign key, checks the `.deb`
+against `SHA256SUMS`, installs it and restarts the service. The daemon runs as
+`wmr` and cannot install packages. The trigger carries no data, the service
+runs only the root-owned installed copy, and a bridge without a token reports
+`hello.upgradeCapable` as false. Releases up to 0.3.23 ship no upgrade unit;
+they need the one-line `sudo` installer once.
 
-## BLE interface (summary)
+## CI and tests
 
-Service `0000FF10-0000-1000-8000-00805F9B34FB`. Raw characteristic
-`0000FF11-0000-1000-8000-00805F9B34FB` (read + notify). Decoded characteristic
-`0000FF12-0000-1000-8000-00805F9B34FB` (notify only, 56-byte records). Batched
-decoded `FF14` (notify only, up to 9 records per notification at MTU 517).
-Controller config block `FF13` (read in 496-byte windows, CRC-32). Echo `FF15`
-(4-byte request, 20-byte answer, independent of the stream exclusion). Firmware
-version `FF16` (read-only UTF-8 string). Compatibility matrix across firmware
-versions and Dart library packages: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
-All layouts: [docs/PROTOCOL.md](docs/PROTOCOL.md). Each notification is a
-12-byte little-endian header (`'R'`, hand, u32 sequence, u16 total length,
-u16 offset, u16 chunk length) followed by a chunk of the frame. A read of FF11
-returns a 16-byte status record. Exact layout, fragmentation and reassembly rules:
-[docs/PROTOCOL.md](docs/PROTOCOL.md). The UUIDs are experimental, not registered.
+Pull requests run these GitHub Actions workflows:
 
-## What is and is not tested
-
-### Actually run
-
-| What | Result |
+| Workflow | What it runs |
 | --- | --- |
-| Firmware build (ESP-IDF v6.1, ESP32) | Passes, no warnings from this code |
-| Host unit tests of the protocol encoder, reassembler and queue (6129 checks) | Pass. Cover fragmented, incomplete, lost, duplicated, interleaved and malformed fragments, and a fixed byte-level example |
-| Host unit tests of the Linux / Raspberry Pi Wi-Fi bridge (`pi/run_tests.sh`, 429 tests) | Pass (host tests only; the real BlueZ pairing path has not been run on a Raspberry Pi or with real controllers) |
-| Flash and boot on a real ESP32 | Passes; advertises; stats print every 5 s; no debug spam |
-| One bench run, about 15 s, both controllers and a phone (log pasted by the user, not instrumented on the phone) | Both controllers connected on their own; ATT MTU went 23 to 517; about 174/s (LEFT) and 154/s (RIGHT); sent = received for both hands; 0 drops, 0 offline, 0 purged, 0 send errors; queue back to 0 after a startup peak of 11; counter accounting added up exactly |
-| Pi 3B+ bench run, 2026-11-18, `v0.3.28-rc.1` to `v0.3.28-rc.2` with companion `v0.3.25` to `v0.3.26` | Part A steps 1 to 7 only. Boot and uplink PASS. Idle sleep fired at the shipped 300 s default on one hand; the sheet's 30 s pause and 1 s wake gates were not measured. RIGHT report loss 3.69 % FAIL at about 20 ft behind furniture, against a 3.0 % limit with no stated range. Decode CPU mean 38.5 % of one core FAIL against a 25 % gate. BLE-to-TCP recovery 10.1 s FAIL against a 5 s gate. Step 4 failover is not measurable from the bridge. Idle power-off deferred after an adapter crash. ESP32 steps parked ([run report](docs/runs/2026-11-18-pi-bench.md)) |
+| `host-tests` | C tests (also under ASan and UBSan), Pi tests, docs links, packaging and size checks |
+| `firmware` | Three-variant firmware build, Pages payload check, Pi package build |
+| `fuzz` | libFuzzer targets on the parsers |
+| `security` | Secret scan (betterleaks), Semgrep, public-file scan |
+| `codeql` | CodeQL analysis for C and Python |
 
-### Not tested yet
+`firmware-cache` warms the ESP-IDF compiler cache on `main` every week.
 
-- Lossless end-to-end delivery. The bridge's counters only prove frames were
-  handed to the BLE stack. Nothing on the phone has checked sequence numbers. Loss
-  between the ESP32 and the app is checked only in a few bench captures (the
-  companion app counts sequence gaps and reported none). No long run.
-- Duration. Longest user-reported run is about 25 minutes (a baseline). No soak
-  test. No look at memory, error counters, or queue behavior over hours.
-- Reconnects. Controller power-cycle while streaming, controller disconnect while
-  the phone stays connected, phone disconnect/reconnect with re-subscribe, and
-  what the counters do across those events. The behavior is designed and
-  documented ([docs/RECONNECT_AND_QUEUE.md](docs/RECONNECT_AND_QUEUE.md)) but
-  unobserved on hardware.
-- Outgoing connect (`l`/`r`) and the bond reset (`k`/`K`) with this version.
-- Phone side. The phone's own negotiated MTU as shown by the app (the 517 above
-  is the ESP32's view), other phones and Android versions. Only one phone, one
-  pair of controllers and one ESP32 board have been used.
-- Sample captures labelled by hand. `samples/controller_frames.txt` comes from
-  earlier bring-up sessions where LEFT/RIGHT was not recorded.
-- Regression comparison against the original single-file version under identical
-  conditions.
-- PSVR2 Sense controllers. The recognition, model storage, raw forwarding,
-  decoded FF12/FF14 stream and HID wake path are host-tested and build-tested
-  but have never run on a PSVR2 controller. They are searched for by default
-  alongside WMR ([docs/PSVR2.md](docs/PSVR2.md)).
-- Switch Joy-Con and Pro controllers. The discovery names, output report `0x01`
-  handshake, SPI calibration packing into FF13 and the three-sample `0x30`
-  decoder are host-tested and build-tested but have never run on a Switch
-  controller. Hardware may need axis/button corrections
-  ([docs/SWITCH.md](docs/SWITCH.md)).
-- Linux / Raspberry Pi Wi-Fi host bridge (`pi/`). Second supported target. It ran
-  on a Pi 3B+ on 2026-11-18, from `v0.3.28-rc.1` to `v0.3.28-rc.2`, which covers
-  steps 1 to 7 of Part A
-  only; RIGHT loss, decode CPU and BLE-to-TCP recovery failed their gates
-  ([run report](docs/runs/2026-11-18-pi-bench.md),
-  [docs/PI_BRIDGE.md](docs/PI_BRIDGE.md) P1-P14,
-  docs/runs/sheets/bench.md).
-- Known oddity, not investigated: each controller logs `SET_PROTOCOL handshake
-  status=0x03`.
-
-Full list and details: [docs/TESTING.md](docs/TESTING.md).
-
-## Limitations and security
-
-- The BLE service requires LE Secure Connections pairing with bonding. An
-  unbonded central is refused (disconnected). Only one phone is served at a
-  time. Because the ESP32 has no display or keypad, pairing is Just Works. The
-  link is encrypted but not MITM-protected. A device that pairs first can take
-  the phone slot. The FF10 UUIDs are still experimental. The 128-bit cutover is
-  [docs/BLE_MIGRATION.md](docs/BLE_MIGRATION.md).
-- Classic pairing confirmations (Secure Simple Pairing) are accepted automatically
-  for any device. Legacy PIN requests are rejected.
-- No flash encryption or secure boot. The serial console is unauthenticated.
-- Single phone, exactly two controllers. Controllers are recognised by name until
-  their addresses are stored. A name can be spoofed (see
-  [docs/DISCOVERY.md](docs/DISCOVERY.md)).
-- PSVR2 Sense controllers decode into FF12/FF14 with uncalibrated Monado
-  scales, but only PS, Share/Options, L1/R1 and L3/R3 reach the WMR button byte;
-  face buttons and capacitive touch are not represented. FF13 is not read. The
-  wake request and decoder have never run on a controller (see
-  [docs/PSVR2.md](docs/PSVR2.md)). Each hand's model is independent.
-- Switch controllers decode into FF12/FF14 with the factory calibration read
-  over the handshake, but only Home, Minus/Plus, Capture, stick click and
-  ZL/ZR/L/R reach the WMR button byte; the D-pad and face buttons are not
-  represented. A Pro Controller pairs as LEFT and exposes its right stick as
-  the trackpad pair. The handshake and decoder have never run on a controller
-  (see [docs/SWITCH.md](docs/SWITCH.md)).
-- `tx` means "accepted by the Bluetooth stack", not "received by the phone".
-
-Details and hardening suggestions: [docs/SECURITY.md](docs/SECURITY.md).
-Counters and their limits: [docs/COUNTERS.md](docs/COUNTERS.md).
-
-## Done since the first release, open items
-
-Done: FF14 batching, the FF13 config block read (the app decodes calibration from
-it), the FF15 echo for round-trip timing, discovery by name. Hardware results are
-user-reported and listed in [docs/TESTING.md](docs/TESTING.md). HANDOFF notes in
-the app repo list what is still not run:
-<https://github.com/nightcinder/wmr-companion/blob/main/HANDOFF.md>.
-
-Open:
-
-- Explaining and reducing controller-to-ESP32 report loss (issue
-  [#18](https://github.com/nightcinder/WMR_Bridge/issues/18)). Coexistence
-  options tested so far showed no effect
-  ([docs/BUILD_WINDOWS.md](docs/BUILD_WINDOWS.md), [docs/runs/](docs/runs/README.md)).
-  Why the measured loss is too much for a single ESP32 to be the final VR-grade
-  radio, whether a capped pose predictor should hide the remaining sample-age
-  jitter, and why it belongs in the shared library rather than the firmware or
-  app: [docs/PREDICTION.md](docs/PREDICTION.md).
-- The remaining unknowns in [docs/DECODING.md](docs/DECODING.md) (accel scale,
-  temperature, battery, input ranges).
-- Where the roughly 40 ms phone round trip goes (median, user-reported first run).
-- BLE UUID cutover to the project-owned 128-bit set, and the owner decision that
-  ends FF10 support: see [docs/BLE_MIGRATION.md](docs/BLE_MIGRATION.md).
-- Hardware validation of the supported Linux/Raspberry Pi Wi-Fi host bridge
-  (P1-P14 in [docs/PI_BRIDGE.md](docs/PI_BRIDGE.md) and
-  docs/runs/sheets/bench.md). It is
-  host-tested only.
-
-## Configuration
-
-Every tunable is a named constant in [src/wmr_config.h](src/wmr_config.h)
-(controller discovery and optional address overrides, queue size, frame and
-notification limits, timers, advertising). Raw hex dumps and detailed HCI tracing
-are off by default (`WMR_CFG_REPORT_HEXDUMP`, `WMR_CFG_HCI_TRACE`). It ships with
-no controller addresses. `WMR_CFG_LEFT_ADDRESS` / `WMR_CFG_RIGHT_ADDRESS` are
-optional overrides that skip discovery for that hand (WMR only. A PSVR2
-controller has to be discovered by name). Discovery settings:
-`WMR_CFG_DISCOVERY_*`.
-
-### Controller idle sleep and power-off
-
-Both bridges keep a connected controller awake with a 0x06 keep-alive. After 5
-minutes without activity they pause it so the controller can sleep; after 15
-minutes they drop the link so the controller powers off. On the Pi, activity is
-measured against the hand's own baseline: a button transition, trigger moved
-by more than 0.05, stick moved by more than 0.10, or gyro movement above the
-thresholds in [docs/PROTOCOL.md](docs/PROTOCOL.md).
-
-On the ESP32 firmware set `WMR_CFG_IDLE_SLEEP_MS` (default 300000 ms) and
-`WMR_CFG_IDLE_POWEROFF_MS` (default 900000 ms) in `src/wmr_config.h` or with
-`-D`. Set either to 0 to disable it. The power-off value must be 0 or at
-least the sleep value. `WMR_CFG_IDLE_RECONNECT_COOLDOWN_MS` (default 60000
-ms) blocks reconnects after a power-off.
-
-On the Pi bridge use `--idle-sleep-timeout` (default 300) and
-`--idle-poweroff-timeout` (default 900) in seconds. Pass them through
-`WMR_BRIDGE_ARGS` under systemd. 0 disables a stage.
-`--idle-reconnect-cooldown` (default 60 s) blocks the controller in BlueZ at
-the power-off timeout, which also drops the ACL, and refuses to reopen its
-hidraw node until the controller's own shutdown timer has run out. When the
-cooldown ends, auto-pair sends a `connect` to the bonded controller, so it
-comes back without a button press; a button press still reconnects it too.
-0 disables the guard, but the pairer still leaves a deliberately powered-off
-controller alone until it pages in itself.
-
-## Running the host tests
+Run the host tests locally:
 
 ```powershell
 .\tests\run_tests.ps1     # needs gcc, clang or zig on PATH; no ESP-IDF required
 ```
 
-The Linux/Pi host bridge has its own standard-library Python suite:
-
 ```bash
-./pi/run_tests.sh
+./tests/run_c_tests.sh    # Linux / macOS
+./pi/run_tests.sh         # Linux / Pi Python suite
 ```
+
+At this commit the C suite reports 10,698 checks with 0 failures. The protocol,
+queue and decoder binary alone reports 6,129 checks. The Pi suite reports 580
+tests, 9 skipped. No hardware is needed for either suite.
+
+## What is tested
+
+### Actually run
+
+| What | Result |
+| --- | --- |
+| Firmware build (ESP-IDF v6.1, ESP32) | Passes; this code adds no warnings |
+| Host C tests | 10,698 checks, 0 failures |
+| Pi host tests | 580 tests, 9 skipped; host tests only, no hardware |
+| Flash and boot on a real ESP32 | Passes; advertises; stats print every 5 s; no debug spam |
+| About 15 s bench run, both controllers and a phone | Both controllers connected on their own; MTU went 23 to 517; about 174/s (LEFT) and 154/s (RIGHT); sent = received; 0 drops, 0 offline, 0 purged, 0 send errors |
+| Pi 3B+ bench run, 2026-11-18, `v0.3.28-rc.1` to `v0.3.28-rc.2` | Part A steps 1 to 7 only. Boot and uplink passed. RIGHT loss 3.69 % failed a 3.0 % limit. Decode CPU 38.5 % of one core failed a 25 % gate. BLE-to-TCP recovery 10.1 s failed a 5 s gate. See [run report](docs/runs/2026-11-18-pi-bench.md) |
+
+### Not tested yet
+
+- **Lossless delivery to the phone.** The firmware counters prove only that
+  frames reached the BLE stack. The companion app counts sequence gaps and
+  found none in a few bench captures. No long run exists.
+- **Long runs.** The longest user-reported run is about 25 minutes. There is no
+  soak test and no memory, error-counter or queue data over hours.
+- **Reconnects.** Controller power-cycle while streaming, controller loss while
+  the phone stays connected, and phone reconnect with re-subscribe are designed
+  and documented in [docs/RECONNECT_AND_QUEUE.md](docs/RECONNECT_AND_QUEUE.md),
+  but not observed on hardware.
+- **Outgoing connect (`l` / `r`) and bond reset (`k` / `K`)** with this
+  version.
+- **Phone side.** The phone's own MTU, other phones and other Android versions.
+  Testing has used one phone, one pair of controllers and one ESP32 board.
+- **Sample captures by hand.** `samples/controller_frames.txt` comes from
+  earlier sessions where LEFT and RIGHT were not recorded.
+- **PSVR2 Sense.** Recognition, raw forwarding, FF12/FF14 decode and the HID
+  wake path are host-tested and build-tested, but have not run on a PSVR2
+  controller.
+- **Switch Joy-Con and Pro.** Discovery names, the output report `0x01`
+  handshake, SPI calibration into FF13 and the three-sample `0x30` decoder are
+  host-tested and build-tested, but have not run on a Switch controller.
+  Axis and button corrections may be needed.
+- **Single-hand topology** and stored-address discovery in NVS.
+
+Full list: [docs/TESTING.md](docs/TESTING.md).
+
+## Limitations and security
+
+- The BLE service requires LE Secure Connections pairing with bonding. An
+  unbonded central device is refused. Only one phone is served at a time. The
+  ESP32 has no display or keypad, so pairing uses Just Works. The link is
+  encrypted but not protected against a man-in-the-middle. A device that pairs
+  first can take the phone slot.
+- Classic Bluetooth pairing confirmations are accepted automatically for any
+  device. Legacy PIN requests are rejected.
+- There is no flash encryption or secure boot. The serial console is
+  unauthenticated.
+- Controllers are recognised by name until their addresses are stored. A name
+  can be spoofed. See [docs/DISCOVERY.md](docs/DISCOVERY.md).
+- PSVR2 controllers decode into FF12/FF14 with uncalibrated Monado scales, but
+  only PS, Share/Options, L1/R1 and L3/R3 reach the WMR button byte. Face
+  buttons and capacitive touch are not represented. FF13 is not read. See
+  [docs/PSVR2.md](docs/PSVR2.md).
+- Switch controllers decode into FF12/FF14 with factory calibration from the
+  handshake, but only Home, Minus/Plus, Capture, stick click and ZL/ZR/L/R
+  reach the WMR button byte. The D-pad and face buttons are not represented. A
+  Pro Controller pairs as LEFT and maps its right stick to the trackpad pair.
+  See [docs/SWITCH.md](docs/SWITCH.md).
+- `tx` means "accepted by the Bluetooth stack", not "received by the phone".
+
+More detail: [docs/SECURITY.md](docs/SECURITY.md) and
+[docs/COUNTERS.md](docs/COUNTERS.md).
+
+## Configuration
+
+Every tunable is a named constant in [src/wmr_config.h](src/wmr_config.h):
+controller discovery and optional address overrides, queue size, frame and
+notification limits, timers, and advertising. Raw hex dumps and detailed HCI
+tracing are off by default (`WMR_CFG_REPORT_HEXDUMP`, `WMR_CFG_HCI_TRACE`). The
+build ships with no controller addresses. `WMR_CFG_LEFT_ADDRESS` and
+`WMR_CFG_RIGHT_ADDRESS` are optional overrides that skip discovery for that
+hand. They work for WMR controllers only; a PSVR2 controller must be found by
+name. Discovery settings use the `WMR_CFG_DISCOVERY_*` names.
+
+### Idle sleep and power-off
+
+Both bridges keep a connected controller awake with a `0x06` keep-alive. After
+5 minutes without activity they pause the controller so it can sleep. After 15
+minutes they drop the link so the controller powers off.
+
+On the Pi, activity means a button transition, a trigger move of more than
+0.05, a stick move of more than 0.10, or gyro movement above the thresholds in
+[docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+On the ESP32, set `WMR_CFG_IDLE_SLEEP_MS` (default 300000 ms) and
+`WMR_CFG_IDLE_POWEROFF_MS` (default 900000 ms) in `src/wmr_config.h` or with
+`-D`. Set either to 0 to disable it. The power-off value must be 0 or at least
+the sleep value. `WMR_CFG_IDLE_RECONNECT_COOLDOWN_MS` (default 60000 ms) blocks
+reconnects after a power-off.
+
+On the Pi bridge, use `--idle-sleep-timeout` (default 300) and
+`--idle-poweroff-timeout` (default 900) in seconds. Pass them through
+`WMR_BRIDGE_ARGS` under systemd. 0 disables a stage.
+`--idle-reconnect-cooldown` (default 60 s) blocks the controller in BlueZ at
+the power-off timeout and refuses to reopen its hidraw node until the
+controller's own shutdown timer has run out. When the cooldown ends, auto-pair
+sends `connect` to the bonded controller, so it comes back without a button
+press.
+
+## Open work
+
+- Explain and reduce controller-to-ESP32 report loss (issue
+  [#18](https://github.com/nightcinder/WMR_Bridge/issues/18)). Coexistence
+  options tested so far had no effect
+  ([docs/BUILD_WINDOWS.md](docs/BUILD_WINDOWS.md),
+  [docs/runs/](docs/runs/README.md)). See
+  [docs/PREDICTION.md](docs/PREDICTION.md) for the pose-predictor proposal.
+- Fill the remaining unknowns in [docs/DECODING.md](docs/DECODING.md): accel
+  scale, temperature, battery and input ranges.
+- Find where the roughly 40 ms phone round trip goes.
+- Move to project-owned 128-bit BLE UUIDs and end FF10 support. See
+  [docs/BLE_MIGRATION.md](docs/BLE_MIGRATION.md).
+- Validate the Pi bridge on hardware for the whole P1-P14 checklist.
 
 ## License
 
-The documentation and the host, test and tooling code that are original to this
-project are MIT-licensed; see [`LICENSE`](LICENSE) (Copyright (c) 2026 Nick
-Adamany).
+The documentation and the host, test and tooling code that are original to
+this project are MIT-licensed. See [`LICENSE`](LICENSE).
 
-The firmware is derived from BlueKitchen BTstack. Every source file that carries
-the BlueKitchen copyright and license notice keeps that notice, and
-`license_header.txt` is its reference copy. That license permits redistribution
-and modification only for personal, non-commercial use; commercial use needs a
+The firmware derives from BlueKitchen BTstack. Every source file that carries
+the BlueKitchen copyright and license notice keeps that notice.
+`license_header.txt` is the reference copy. That license permits redistribution
+and modification only for personal, non-commercial use. Commercial use needs a
 license from BlueKitchen GmbH (contact@bluekitchen-gmbh.com). The same terms
 cover ports of those files into the Pi bridge, such as
 `pi/wmr_bridge/decode.py`.
