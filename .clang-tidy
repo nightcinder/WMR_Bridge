@@ -1,0 +1,15 @@
+---
+# clang-tidy config for the host-buildable C sources, used by .github/workflows/lint.yml.
+# Starting set from the owner-approved spec: bugprone, clang-analyzer, cert.
+Checks: >-
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  cert-*,
+  -bugprone-easily-swappable-parameters
+# bugprone-easily-swappable-parameters is off: it is a style heuristic, not a defect check.
+# Most protocol and codec functions take (buffer, length, now_us)-style adjacent integer
+# parameters by design, and the check cannot tell a mistake from the API. It had 23 hits.
+# Only report findings in this repository's own headers, not system or stub headers.
+HeaderFilterRegex: '(^|/)src/'
+WarningsAsErrors: ''

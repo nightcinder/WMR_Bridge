@@ -1,0 +1,152 @@
+name: lint
+
+# clang-tidy (host C), ruff (Python) and shellcheck, each piped through reviewdog.
+#
+# Only findings on lines a pull request adds can fail a check: reviewdog runs with
+# `-filter-mode=added -fail-level=error`, and the existing findings (debt) never fail a PR.
+# Findings show as check-run annotations (`github-pr-check`), not as PR comments.
+# Not a required check yet: promote it in the ruleset after a clean week.
+#
+# Every action is pinned by commit SHA. reviewdog/action-setup is pinned to the v1.5.0 commit
+# because the reviewdog actions were compromised in March 2025 (GHSA-qmg3-hpqr-gqvc).
+#
+# Crash handling: each tool writes to a file first and its exit status is checked, so a crash,
+# a bad flag or a missing file can never be read by reviewdog as "no findings".
+
+on:
+  # A pull request is the only place a diff filter means anything. A push to `main` has no
+  # "added" lines to compare against.
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REVIEWDOG_VERSION: v0.21.3
+  CLANG_TIDY_VERSION: 22.1.8
+  RUFF_VERSION: 0.17.6
+  SHELLCHECK_PY_VERSION: 0.11.0.1
+
+jobs:
+  clang-tidy:
+    name: clang-tidy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # The github-pr-check reporter creates a check run and reads the PR diff.
+      checks: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - name: Install clang-tidy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint-venv"
+          "$RUNNER_TEMP/lint-venv/bin/pip" install --quiet "clang-tidy==${CLANG_TIDY_VERSION}"
+          "$RUNNER_TEMP/lint-venv/bin/clang-tidy" --version
+      - name: Configure the host build for compile_commands.json
+        run: cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: clang-tidy through reviewdog
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
+          CLANG_TIDY: ${{ runner.temp }}/lint-venv/bin/clang-tidy
+        run: |
+          set -eo pipefail
+          # A non-zero status here is a clang-tidy failure, not a finding.
+          tools/lint/clang_tidy.sh build > clang-tidy.txt || { cat clang-tidy.txt; exit 1; }
+          # No %t in the format: reviewdog gives every finding its default level, `error`,
+          # which is what -fail-level=error acts on. Only `warning:` lines match, so the
+          # `note:` lines of a finding are not reported as findings of their own.
+          reviewdog -efm='%f:%l:%c: warning: %m' -name=clang-tidy \
+            -reporter=github-pr-check -filter-mode=added -fail-level=error < clang-tidy.txt
+
+  ruff:
+    name: ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - name: Install ruff
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint-venv"
+          "$RUNNER_TEMP/lint-venv/bin/pip" install --quiet "ruff==${RUFF_VERSION}"
+      - name: ruff through reviewdog
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          # ruff exits 0 for no findings and 1 for findings. Any other status (2: bad flag,
+          # bad config, crash) fails the step.
+          status=0
+          "$RUNNER_TEMP/lint-venv/bin/ruff" check --no-cache --output-format=concise \
+            pi tests tools > ruff.txt || status=$?
+          if [ "$status" -gt 1 ]; then
+            cat ruff.txt
+            echo "::error::ruff failed with exit status $status"
+            exit 1
+          fi
+          # `concise` rather than `rdjson`: ruff's rdjson marks every finding WARNING, which
+          # -fail-level=error would never fail on. Lines look like `path:line:col: CODE msg`.
+          reviewdog -efm='%f:%l:%c: %m' -name=ruff \
+            -reporter=github-pr-check -filter-mode=added -fail-level=error < ruff.txt
+
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+      - name: Install shellcheck
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint-venv"
+          "$RUNNER_TEMP/lint-venv/bin/pip" install --quiet "shellcheck-py==${SHELLCHECK_PY_VERSION}"
+          "$RUNNER_TEMP/lint-venv/bin/shellcheck" --version
+      - name: shellcheck through reviewdog
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          mapfile -t files < <(git ls-files 'pi/*.sh' 'tests/*.sh' 'tools/*.sh')
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::no shell files found"; exit 1; }
+          # Exit status 0 means no findings and 1 means findings. Any other status (2 and up:
+          # bad flag, unreadable file) fails the step.
+          status=0
+          "$RUNNER_TEMP/lint-venv/bin/shellcheck" --format=gcc "${files[@]}" \
+            > shellcheck.txt || status=$?
+          if [ "$status" -gt 1 ]; then
+            cat shellcheck.txt
+            echo "::error::shellcheck failed with exit status $status"
+            exit 1
+          fi
+          # `gcc` format: `path:line:col: level: message [SCnnnn]`. Every level (error,
+          # warning, note) is a finding here, so the format has no %t and each one gets the
+          # default level `error`.
+          reviewdog -efm='%f:%l:%c: %*[a-z]: %m' -name=shellcheck \
+            -reporter=github-pr-check -filter-mode=added -fail-level=error < shellcheck.txt
