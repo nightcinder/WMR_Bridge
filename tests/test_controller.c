@@ -449,11 +449,26 @@ static void test_disconnect_during_connect_releases_attempt(void){
     CHECK(ctrl_stub.hid_disconnect_cids[0] == 41);
 
     /* The ACL comes up after the disconnect was requested. It is dropped, and the
-     * connect attempt must be released: no HID event will report the unopened channel. */
+     * connect attempt must be released: no HID event will report the unopened channel.
+     * The hand stays disconnecting until the dropped ACL actually closes. */
     clear_counters();
     emit_acl_connected(LEFT_ADDR, 0x0090, ERROR_CODE_SUCCESS);
     CHECK(ctrl_stub.gap_disconnect_calls == 1);
     CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0090);
+
+    /* While ACL 0x0090 is still up, reopen and a new connect are blocked. */
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 0);
+    clear_counters();
+    emit_hid_incoming(43, ERROR_CODE_SUCCESS, 0x0090, LEFT_ADDR);
+    CHECK(ctrl_stub.hid_decline_calls == 1);
+    CHECK(ctrl_stub.hid_decline_cids[0] == 43);
+    CHECK(ctrl_stub.hid_accept_calls == 0);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0090);
+    ctrl_stub.hid_next_cid = 42;
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_BUSY);
+    CHECK(ctrl_stub.hid_connect_calls == 0);
+
     emit_acl_disconnected(0x0090, ERROR_CODE_SUCCESS, 0x16);
 
     wmr_controller_status_t st;
@@ -461,6 +476,7 @@ static void test_disconnect_during_connect_releases_attempt(void){
     CHECK(!st.connecting);
     CHECK(!st.connected);
     CHECK(wmr_controller_cid(WMR_HAND_LEFT) == 0);
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 1);
 
     /* A later CONNECT is accepted (not BUSY from a stuck connect_pending). */
     clear_counters();

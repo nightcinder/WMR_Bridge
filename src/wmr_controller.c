@@ -2089,15 +2089,18 @@ void wmr_controller_on_hci_event(uint8_t *packet, uint16_t size){
             if (status == ERROR_CODE_SUCCESS && c && c->disconnecting){
                 WMR_LOGW("pair", "%s link came up while its disconnect completes; "
                          "dropping it", c->name);
+                /* Record the handle being dropped if none is tracked, so its
+                 * HCI_EVENT_DISCONNECTION_COMPLETE finds the hand and clears
+                 * c->disconnecting. Keep c->disconnecting set until that event:
+                 * the ACL is still up, and a controller can reopen HID over it. */
+                if (c->handle == HCI_CON_HANDLE_INVALID) c->handle = handle;
                 gap_disconnect(handle);
                 /* The disconnect raced an in-flight connect: its HID channel was asked to
                  * close before any ACL existed, and no HID event reports an unopened channel.
-                 * Release the attempt here, as the failed-open path does. The handle is not
-                 * recorded, so HCI_EVENT_DISCONNECTION_COMPLETE cannot do it. */
+                 * Release the attempt here, as the failed-open path does. */
                 if (connect_pending && c == connect_watch_owner && !c->connected){
                     unsigned hand = (unsigned) (c - controllers);
                     c->cid = 0;
-                    c->disconnecting = false;
                     c->descriptor_available = false;
                     connect_pending = false;
                     disc_pair_failed(hand, 0);
