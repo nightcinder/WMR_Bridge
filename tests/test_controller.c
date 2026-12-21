@@ -40,7 +40,9 @@
  *
  * Covers #304 (HID_SUBEVENT_CONNECTION_CLOSED must keep c->handle so an ACL that
  * outlives the HID channel stays visible to idle power-off, discovery release and
- * the disconnect log).
+ * the disconnect log) and #303 (manual disconnect must drop the ACL, keep the
+ * hand marked disconnecting until both HID and ACL close, and refuse immediate
+ * incoming reconnects while disconnecting).
  *
  * Not tested here: real ESP32 radio, BTstack Classic/HID internals, or real controllers.
  */
@@ -270,6 +272,168 @@ static void test_idle_power_off_drops_live_acl_after_hid_close(void){
     ctrl_stub_advance_ms(WMR_CFG_IDLE_RECONNECT_COOLDOWN_MS + 100u);
 }
 
+static void test_manual_disconnect_drops_acl_and_waits_for_close(void){
+    printf("controller: manual disconnect drops ACL and waits until ACL closes\n");
+    clear_counters();
+    open_incoming_hand(LEFT_ADDR, 0x0080, 1);
+
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0080);
+    CHECK(ctrl_stub.hid_disconnect_calls == 0);
+    /* CONNECT gate must answer BUSY while closing (cid non-zero). */
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_BUSY);
+
+    /* HID closes first while ACL 0x0080 stays live. */
+    emit_hid_closed(1);
+    CHECK(wmr_controller_cid(WMR_HAND_LEFT) == 0);
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_BUSY);
+
+    /* Manual disconnect still targets the live ACL, not NOT_CONNECTED. */
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0080);
+    CHECK(ctrl_stub.hid_disconnect_calls == 0);
+
+    ctrl_stub_capture_begin();
+    emit_acl_disconnected(0x0080, ERROR_CODE_SUCCESS, 0x16);
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(strstr(log_buf, "LEFT link closed") != NULL);
+
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_NOT_CONNECTED);
+}
+
+static void test_manual_disconnect_with_cid_zero_and_live_acl(void){
+    printf("controller: manual disconnect drops live ACL when cid is already 0\n");
+    clear_counters();
+    emit_acl_connected(LEFT_ADDR, 0x0083, ERROR_CODE_SUCCESS);
+    CHECK(wmr_controller_cid(WMR_HAND_LEFT) == 0);
+
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0083);
+    CHECK(ctrl_stub.hid_disconnect_calls == 0);
+
+    emit_acl_disconnected(0x0083, ERROR_CODE_SUCCESS, 0x16);
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_NOT_CONNECTED);
+}
+
+static void test_manual_disconnect_fallback_to_hid_when_handle_unknown(void){
+    printf("controller: manual disconnect falls back to HID when ACL handle is unknown\n");
+    clear_counters();
+    ctrl_stub.hid_next_cid = 40;
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_OK);
+    CHECK(ctrl_stub.hid_connect_calls == 1);
+    CHECK(wmr_controller_cid(WMR_HAND_LEFT) == 40);
+
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 0);
+    CHECK(ctrl_stub.hid_disconnect_calls == 1);
+    CHECK(ctrl_stub.hid_disconnect_cids[0] == 40);
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_BUSY);
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 0);
+    CHECK(ctrl_stub_classic_filter(RIGHT_ADDR, HCI_LINK_TYPE_ACL) == 1);
+
+    emit_hid_closed(40);
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_NOT_CONNECTED);
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 1);
+}
+
+static void test_manual_disconnect_blocks_incoming_reconnect_until_acl_gone(void){
+    printf("controller: manual disconnect blocks immediate incoming reopen until ACL closes\n");
+    clear_counters();
+    open_incoming_hand(LEFT_ADDR, 0x0084, 5);
+
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0084);
+
+    /* HID closes while ACL 0x0084 is still up. */
+    emit_hid_closed(5);
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 0);
+    CHECK(ctrl_stub_classic_filter(RIGHT_ADDR, HCI_LINK_TYPE_ACL) == 1);
+
+    /* A bouncing ACL must be dropped without overwriting tracked handle 0x0084. */
+    clear_counters();
+    emit_acl_connected(LEFT_ADDR, 0x0099, ERROR_CODE_SUCCESS);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0099);
+
+    /* A reopened HID channel over the still-open ACL must be declined. */
+    clear_counters();
+    emit_hid_incoming(6, ERROR_CODE_SUCCESS, 0x0084, LEFT_ADDR);
+    CHECK(ctrl_stub.hid_decline_calls == 1);
+    CHECK(ctrl_stub.hid_decline_cids[0] == 6);
+    CHECK(ctrl_stub.hid_accept_calls == 0);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0084);
+
+    /* Tracked handle is still 0x0084 until DISCONNECTION_COMPLETE clears it. */
+    ctrl_stub_capture_begin();
+    emit_acl_disconnected(0x0084, ERROR_CODE_SUCCESS, 0x16);
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(strstr(log_buf, "LEFT link closed") != NULL);
+
+    /* Once ACL is gone, normal incoming reconnects work again. */
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 1);
+    clear_counters();
+    open_incoming_hand(LEFT_ADDR, 0x0085, 7);
+    CHECK(ctrl_stub.hid_accept_calls == 1);
+    CHECK(ctrl_stub.hid_accept_cids[0] == 7);
+    CHECK(ctrl_stub.hid_decline_calls == 0);
+    emit_hid_closed(7);
+    emit_acl_disconnected(0x0085, ERROR_CODE_SUCCESS, 0x13);
+}
+
+static void test_manual_disconnect_acl_closes_before_hid_close(void){
+    printf("controller: manual disconnect handles ACL closing before HID close\n");
+    clear_counters();
+    open_incoming_hand(LEFT_ADDR, 0x0086, 8);
+
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0086);
+
+    /* ACL closes first while cid 8 is still tracked. */
+    emit_acl_disconnected(0x0086, ERROR_CODE_SUCCESS, 0x16);
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_BUSY);
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 0);
+
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 0);
+    CHECK(ctrl_stub.hid_disconnect_calls == 1);
+    CHECK(ctrl_stub.hid_disconnect_cids[0] == 8);
+
+    emit_hid_closed(8);
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_NOT_CONNECTED);
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 1);
+}
+
+static void test_voluntary_hid_close_allows_immediate_reopen(void){
+    printf("controller: voluntary HID close without manual disconnect allows reopen\n");
+    clear_counters();
+    open_incoming_hand(LEFT_ADDR, 0x0087, 9);
+    emit_hid_closed(9);
+
+    CHECK(ctrl_stub_classic_filter(LEFT_ADDR, HCI_LINK_TYPE_ACL) == 1);
+    clear_counters();
+    emit_hid_incoming(10, ERROR_CODE_SUCCESS, 0x0087, LEFT_ADDR);
+    CHECK(ctrl_stub.hid_accept_calls == 1);
+    CHECK(ctrl_stub.hid_accept_cids[0] == 10);
+    CHECK(ctrl_stub.hid_decline_calls == 0);
+
+    emit_hid_opened(10, ERROR_CODE_SUCCESS);
+    emit_hid_closed(10);
+    emit_acl_disconnected(0x0087, ERROR_CODE_SUCCESS, 0x13);
+}
+
 int main(void){
     ctrl_stub_reset();
     ctrl_stub_set_addresses(true, LEFT_ADDR, false, NULL);
@@ -286,6 +450,12 @@ int main(void){
     test_hid_close_preserves_acl_handle_and_names_hand();
     test_hid_handle_zero_is_valid_acl_handle();
     test_idle_power_off_drops_live_acl_after_hid_close();
+    test_manual_disconnect_drops_acl_and_waits_for_close();
+    test_manual_disconnect_with_cid_zero_and_live_acl();
+    test_manual_disconnect_fallback_to_hid_when_handle_unknown();
+    test_manual_disconnect_blocks_incoming_reconnect_until_acl_gone();
+    test_manual_disconnect_acl_closes_before_hid_close();
+    test_voluntary_hid_close_allows_immediate_reopen();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
