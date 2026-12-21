@@ -174,3 +174,10 @@ build test_console "" tests/test_console.c tests/host_stubs/host_stubs.c \
     src/wmr_stream_mode.c src/wmr_discovery.c src/wmr_controller_driver.c src/wmr_switch.c \
     src/wmr_decoded.c src/wmr_decode.c
 run test_console
+
+step test_controller
+build test_controller "-DWMR_CFG_DISCOVERY_AUTOSTART=0" tests/test_controller.c \
+    tests/host_stubs/controller_stubs.c src/wmr_controller.c src/wmr_cfg.c \
+    src/wmr_log.c src/wmr_linkwait.c src/wmr_discovery.c src/wmr_controller_driver.c \
+    src/wmr_switch.c src/wmr_decoded.c src/wmr_decode.c src/wmr_levers.c -lm
+run test_controller

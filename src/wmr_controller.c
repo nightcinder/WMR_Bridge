@@ -2523,7 +2523,8 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
             wmr_cfgmgr_on_closed((unsigned) (c - controllers));
             if (!c->connected || !c->descriptor_available) connect_pending = false;
             c->cid = 0;
-            c->handle = HCI_CON_HANDLE_INVALID;
+            /* Keep c->handle: HCI_EVENT_DISCONNECTION_COMPLETE owns the ACL handle,
+             * and a controller's ACL can outlive its Classic HID channel. */
             c->connected = false;
             c->disconnecting = false;
             c->descriptor_available = false;

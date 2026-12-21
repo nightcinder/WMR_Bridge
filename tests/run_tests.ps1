@@ -111,4 +111,10 @@ $exeLinkwait = Join-Path ([System.IO.Path]::GetTempPath()) "wmr_test_linkwait.ex
 if ($LASTEXITCODE -ne 0) { throw "compile failed (link wait)" }
 & $exeLinkwait
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$exeController = Join-Path ([System.IO.Path]::GetTempPath()) "wmr_test_controller.exe"
+$controllerSources = "$root\tests\test_controller.c", "$root\tests\host_stubs\controller_stubs.c", "$root\src\wmr_controller.c", "$root\src\wmr_cfg.c", "$root\src\wmr_log.c", "$root\src\wmr_linkwait.c", "$root\src\wmr_discovery.c", "$root\src\wmr_controller_driver.c", "$root\src\wmr_switch.c", "$root\src\wmr_decoded.c", "$root\src\wmr_decode.c", "$root\src\wmr_levers.c"
+& $cc[0] $cc[1..($cc.Length)] -std=c99 -Wall -Wextra -Wconversion -DWMR_CFG_DISCOVERY_AUTOSTART=0 "-I$root\src" "-I$root\tests\host_stubs" $controllerSources -lm -o $exeController
+if ($LASTEXITCODE -ne 0) { throw "compile failed (controller)" }
+& $exeController
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 exit $protocolStatus
