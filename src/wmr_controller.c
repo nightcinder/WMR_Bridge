@@ -2090,6 +2090,19 @@ void wmr_controller_on_hci_event(uint8_t *packet, uint16_t size){
                 WMR_LOGW("pair", "%s link came up while its disconnect completes; "
                          "dropping it", c->name);
                 gap_disconnect(handle);
+                /* The disconnect raced an in-flight connect: its HID channel was asked to
+                 * close before any ACL existed, and no HID event reports an unopened channel.
+                 * Release the attempt here, as the failed-open path does. The handle is not
+                 * recorded, so HCI_EVENT_DISCONNECTION_COMPLETE cannot do it. */
+                if (connect_pending && c == connect_watch_owner && !c->connected){
+                    unsigned hand = (unsigned) (c - controllers);
+                    c->cid = 0;
+                    c->disconnecting = false;
+                    c->descriptor_available = false;
+                    connect_pending = false;
+                    disc_pair_failed(hand, 0);
+                    disc_connect_progress();
+                }
                 break;
             }
             if (status == ERROR_CODE_SUCCESS){

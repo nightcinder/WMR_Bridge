@@ -434,6 +434,45 @@ static void test_voluntary_hid_close_allows_immediate_reopen(void){
     emit_acl_disconnected(0x0087, ERROR_CODE_SUCCESS, 0x13);
 }
 
+static void test_disconnect_during_connect_releases_attempt(void){
+    printf("controller: disconnect racing an in-flight connect releases the attempt\n");
+    clear_counters();
+    ctrl_stub.hid_next_cid = 41;
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_OK);
+    CHECK(wmr_controller_cid(WMR_HAND_LEFT) == 41);
+
+    /* ACL handle not known yet: disconnect falls back to HID and marks the hand closing. */
+    clear_counters();
+    CHECK(wmr_controller_disconnect(WMR_HAND_LEFT) == WMR_DISCONNECT_OK);
+    CHECK(ctrl_stub.gap_disconnect_calls == 0);
+    CHECK(ctrl_stub.hid_disconnect_calls == 1);
+    CHECK(ctrl_stub.hid_disconnect_cids[0] == 41);
+
+    /* The ACL comes up after the disconnect was requested. It is dropped, and the
+     * connect attempt must be released: no HID event will report the unopened channel. */
+    clear_counters();
+    emit_acl_connected(LEFT_ADDR, 0x0090, ERROR_CODE_SUCCESS);
+    CHECK(ctrl_stub.gap_disconnect_calls == 1);
+    CHECK(ctrl_stub.gap_disconnect_handles[0] == 0x0090);
+    emit_acl_disconnected(0x0090, ERROR_CODE_SUCCESS, 0x16);
+
+    wmr_controller_status_t st;
+    wmr_controller_get_status(WMR_HAND_LEFT, &st);
+    CHECK(!st.connecting);
+    CHECK(!st.connected);
+    CHECK(wmr_controller_cid(WMR_HAND_LEFT) == 0);
+
+    /* A later CONNECT is accepted (not BUSY from a stuck connect_pending). */
+    clear_counters();
+    ctrl_stub.hid_next_cid = 42;
+    CHECK(wmr_controller_connect(WMR_HAND_LEFT) == WMR_CONNECT_OK);
+    CHECK(ctrl_stub.hid_connect_calls == 1);
+    CHECK(wmr_controller_cid(WMR_HAND_LEFT) == 42);
+    wmr_controller_get_status(WMR_HAND_LEFT, &st);
+    CHECK(st.connecting);
+    emit_hid_closed(42);
+}
+
 int main(void){
     ctrl_stub_reset();
     ctrl_stub_set_addresses(true, LEFT_ADDR, false, NULL);
@@ -456,6 +495,7 @@ int main(void){
     test_manual_disconnect_blocks_incoming_reconnect_until_acl_gone();
     test_manual_disconnect_acl_closes_before_hid_close();
     test_voluntary_hid_close_allows_immediate_reopen();
+    test_disconnect_during_connect_releases_attempt();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
