@@ -21,6 +21,8 @@ typedef struct btstack_timer_source {
 uint32_t btstack_run_loop_get_time_ms(void);
 
 void btstack_run_loop_set_timer(btstack_timer_source_t *timer, uint32_t timeout_ms);
+void btstack_run_loop_set_timer_handler(btstack_timer_source_t *timer,
+                                        void (*process)(struct btstack_timer_source *ts));
 void btstack_run_loop_add_timer(btstack_timer_source_t *timer);
 int  btstack_run_loop_remove_timer(btstack_timer_source_t *timer);
 void btstack_run_loop_set_timer_context(btstack_timer_source_t *timer, void *context);

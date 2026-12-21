@@ -120,7 +120,9 @@ void wmr_controller_init(wmr_report_sink_t sink);
 /* HCI events: pairing responses and stack-state tracking. */
 void wmr_controller_on_hci_event(uint8_t *packet, uint16_t size);
 
-/* Outgoing connection / disconnect requests. */
+/* Outgoing connection / disconnect requests. Disconnect drops the Classic ACL link when
+ * its handle is known (falling back to closing the HID channel otherwise), and declines
+ * reconnects for that hand until teardown completes. */
 wmr_connect_result_t wmr_controller_connect(unsigned hand);
 wmr_disconnect_result_t wmr_controller_disconnect(unsigned hand);
 

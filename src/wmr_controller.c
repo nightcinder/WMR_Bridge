@@ -63,7 +63,7 @@ typedef struct {
     wmr_model_t model;                /* WMR until discovery/name says otherwise */
     bool        address_confirmed;    /* the address has been connected to (or has a link key) */
     uint16_t    cid;                  /* 0 = no connection tracked */
-    bool        disconnecting;        /* a disconnect was requested; cid is still closing */
+    bool        disconnecting;        /* a disconnect was requested; HID or ACL is still closing */
     hci_con_handle_t handle;          /* HCI_CON_HANDLE_INVALID = no Classic link tracked */
     bool        encrypted;            /* the current ACL link is encrypted */
     bool        connected;
@@ -220,6 +220,8 @@ static bool disc_radio_reserved(void){
 }
 #endif
 
+static controller_t *controller_for_address(const bd_addr_t address);
+
 /* Discovery's connect phase pages the controllers itself. The ESP32 has two Classic ACL
  * slots, and the 2026-10-26 field log shows the second outgoing pairing connect failing
  * immediately with HCI 0x09 (connection limit exceeded) while the first hand streams. The
@@ -227,8 +229,13 @@ static bool disc_radio_reserved(void){
  * time. Reject incoming Classic links only while that phase runs, so controllers cannot
  * take the slot the pairing page needs; normal auto-reconnect resumes when the run ends. */
 static int disc_accept_classic_connection(bd_addr_t address, hci_link_type_t link_type){
-    (void) address;
     if (link_type != HCI_LINK_TYPE_ACL) return 1;
+    controller_t *c = controller_for_address(address);
+    if (c && c->disconnecting){
+        WMR_LOGI("pair", "refusing incoming %s link while its disconnect completes",
+                 c->name);
+        return 0;
+    }
 #if WMR_CFG_DISCOVERY_RESERVE_RADIO
     /* Every inquiry round that still has a hand missing runs on a quiet radio: every
      * incoming link is refused until the round ends, known or not. A known hand is
@@ -1031,7 +1038,7 @@ static void linkwait_arm_timer(void){
  * discovery connect phase pages the hands itself (connect_pending), so pairing is never
  * disturbed by this. */
 static void linkwait_on_link_up(controller_t *c){
-    if (!c || connect_pending || disc_phase != DISC_IDLE || c->cid) return;
+    if (!c || connect_pending || disc_phase != DISC_IDLE || c->cid || c->disconnecting) return;
     WMR_LOGI("pair", "%s ACL is up on its own; waiting for encryption and the HID channel",
              c->name);
     wmr_linkwait_start(&linkwait[(unsigned) (c - controllers)],
@@ -1310,6 +1317,11 @@ static wmr_connect_result_t connect_hand_impl(unsigned hand){
         default:
             break;
     }
+    if (c->disconnecting && c->handle != HCI_CON_HANDLE_INVALID){
+        WMR_LOGW("pair", "%s ACL is still closing (handle=0x%04x); retry when it has closed",
+                 c->name, c->handle);
+        return WMR_CONNECT_BUSY;
+    }
     if (connect_pending){
         WMR_LOGW("pair", "another connection or discovery is still in progress");
         return WMR_CONNECT_BUSY;
@@ -1355,12 +1367,16 @@ wmr_connect_result_t wmr_controller_connect(unsigned hand){
 wmr_disconnect_result_t wmr_controller_disconnect(unsigned hand){
     if (hand >= WMR_NUM_CONTROLLERS) return WMR_DISCONNECT_NOT_CONNECTED;
     controller_t *c = &controllers[hand];
-    if (!c->cid){
+    if (!c->cid && c->handle == HCI_CON_HANDLE_INVALID){
         WMR_LOGW("pair", "%s has no connection to close", c->name);
         return WMR_DISCONNECT_NOT_CONNECTED;
     }
     c->disconnecting = true;
-    hid_host_disconnect(c->cid);
+    /* Drop the ACL link, not just the HID channel: WMR controllers reopen HID at once
+     * over a still-open ACL (docs/DISCOVERY.md). Fall back to HID-only when the handle
+     * is not known yet. */
+    if (c->handle != HCI_CON_HANDLE_INVALID) gap_disconnect(c->handle);
+    else hid_host_disconnect(c->cid);
     return WMR_DISCONNECT_OK;
 }
 
@@ -2070,6 +2086,28 @@ void wmr_controller_on_hci_event(uint8_t *packet, uint16_t size){
                 gap_disconnect(handle);
                 break;
             }
+            if (status == ERROR_CODE_SUCCESS && c && c->disconnecting){
+                WMR_LOGW("pair", "%s link came up while its disconnect completes; "
+                         "dropping it", c->name);
+                /* Record the handle being dropped if none is tracked, so its
+                 * HCI_EVENT_DISCONNECTION_COMPLETE finds the hand and clears
+                 * c->disconnecting. Keep c->disconnecting set until that event:
+                 * the ACL is still up, and a controller can reopen HID over it. */
+                if (c->handle == HCI_CON_HANDLE_INVALID) c->handle = handle;
+                gap_disconnect(handle);
+                /* The disconnect raced an in-flight connect: its HID channel was asked to
+                 * close before any ACL existed, and no HID event reports an unopened channel.
+                 * Release the attempt here, as the failed-open path does. */
+                if (connect_pending && c == connect_watch_owner && !c->connected){
+                    unsigned hand = (unsigned) (c - controllers);
+                    c->cid = 0;
+                    c->descriptor_available = false;
+                    connect_pending = false;
+                    disc_pair_failed(hand, 0);
+                    disc_connect_progress();
+                }
+                break;
+            }
             if (status == ERROR_CODE_SUCCESS){
                 role = gap_get_role(handle);
                 if (c){
@@ -2200,6 +2238,7 @@ void wmr_controller_on_hci_event(uint8_t *packet, uint16_t size){
             if (c){
                 c->handle = HCI_CON_HANDLE_INVALID;
                 c->encrypted = false;
+                if (!c->cid) c->disconnecting = false;
                 wmr_linkwait_finish(&linkwait[(unsigned) (c - controllers)]);
             }
             if (handle == connect_watch_handle) connect_watch_stop();
@@ -2264,6 +2303,13 @@ static void handle_incoming_connection(const uint8_t *packet){
     controller_t *c = controller_for_address(address);
     if (c && idle_reconnect_blocked(c)){
         WMR_LOGW("pair", "%s HID reconnect during its idle power-off cooldown; declining",
+                 c->name);
+        hid_host_decline_connection(cid);
+        if (handle != HCI_CON_HANDLE_INVALID) gap_disconnect(handle);
+        return;
+    }
+    if (c && c->disconnecting){
+        WMR_LOGW("pair", "%s HID reconnect while its disconnect completes; declining",
                  c->name);
         hid_host_decline_connection(cid);
         if (handle != HCI_CON_HANDLE_INVALID) gap_disconnect(handle);
@@ -2408,13 +2454,14 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
                 disc_pair_failed((unsigned) (c - controllers), status);
                 c->cid = 0;
                 c->connected = false;
-                c->disconnecting = false;
+                if (c->handle == HCI_CON_HANDLE_INVALID) c->disconnecting = false;
                 connect_pending = false;
                 disc_connect_progress();
                 break;
             }
             c->connected = true;
-            c->disconnecting = false;
+            /* Keep c->disconnecting set if a disconnect raced with open; accept_incoming
+             * and the close handlers clear it once teardown completes. */
             c->descriptor_available = false;
             wmr_linkwait_finish(&linkwait[(unsigned) (c - controllers)]);
             /* The connection (and its pairing, if it needed one) succeeded: this address
@@ -2523,9 +2570,10 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
             wmr_cfgmgr_on_closed((unsigned) (c - controllers));
             if (!c->connected || !c->descriptor_available) connect_pending = false;
             c->cid = 0;
-            c->handle = HCI_CON_HANDLE_INVALID;
+            /* Keep c->handle: HCI_EVENT_DISCONNECTION_COMPLETE owns the ACL handle,
+             * and a controller's ACL can outlive its Classic HID channel. */
             c->connected = false;
-            c->disconnecting = false;
+            if (c->handle == HCI_CON_HANDLE_INVALID) c->disconnecting = false;
             c->descriptor_available = false;
             disc_connect_progress();
             break;
