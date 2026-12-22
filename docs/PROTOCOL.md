@@ -1301,7 +1301,7 @@ On the Pi's BLE fallback, behavior depends on whether Option C BLE load cuts are
 - **Full-rate BLE (`--no-ble-load-cuts`, or non-serial adapters by default):** a full batch (`(MTU - 5) // 56`, up to `9` records at `MTU 517`) flushes at once, and a partial batch flushes when `1 / batch_hz` (default `50 Hz`, `20 ms`) has elapsed since the previous batch.
 - **TCP-only (`--no-ble` on any adapter, or missing sysfs adapter):** disables the BLE GATT peripheral and serves WebSocket over Wi-Fi or Ethernet only.
 
-# Proposals (specified, NOT implemented, NOT part of the spec above)
+# Proposals (specified, NOT implemented except P6, NOT part of the spec above)
 
 Status of items P1 to P5 in this section: **specified, not implemented.** No
 firmware, Pi or app code does P1 to P5 at the time of writing. P6 is
@@ -1458,8 +1458,10 @@ and residual risks:
 The Pi WebSocket keeps the shared token as the HMAC key and never sends it.
 When authentication is required, the initial `hello` on each connection carries
 `"authMode":"challenge"` and `"authNonce":"<64 hex>"` (a later `hello` sent in
-reply to `{"type":"hello"}` keeps `"authMode"` and omits `"authNonce"`). After
-checking `hello.bridge_id`, the client sends:
+reply to `{"type":"hello"}` keeps `"authMode"` and omits `"authNonce"`). A
+client that knows which bridge it expects checks `hello.bridge_id` first. The
+two Pi clients above do not make this check: they use the received
+`hello.bridge_id` as is. The client then sends:
 
 ```json
 {"type":"auth","version":2,"bridge_id":"<hello.bridge_id>","clientNonce":"<64 hex>","proof":"<64 hex>"}

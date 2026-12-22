@@ -161,8 +161,11 @@ the WebSocket wire:
   reflected as the other side's answer because the direction labels and nonce
   order differ.
 - `bridge_id` is in the transcript, so a proof made for one bridge is not valid
-  at another. The client's existing check that `hello.bridge_id` matches the
-  discovered identity binds the exchange to the intended device.
+  at another. The companion app's check that `hello.bridge_id` matches the
+  discovered identity binds the exchange to the intended device. The Pi CLI
+  tools do not make this check: `wmr-bridge pair` has no expected id, and
+  `wifi_probe.py --discover` does not compare its discovery reply with
+  `hello.bridge_id`. They only prove that the bridge holds the same token.
 - Failed proofs and failed legacy token attempts are compared in constant time,
   answer `auth_failed`, close with `4401`, and count against a per-source
   attempt limit (10 failed attempts in 60 s per source IP address without port;

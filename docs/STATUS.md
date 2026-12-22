@@ -115,8 +115,10 @@ upgrade, `descriptor write: RequestBusy`), so parts of the install,
 advertising and pairing path have been exercised on hardware. Those are
 user-reported fault reports with no run sheet in this repository.
 The shared golden vectors (`tests/vectors/wmr_golden_v1.json`) and the
-protocol proposals in [`docs/PROTOCOL.md`](PROTOCOL.md) ("Proposals":
-specified, not implemented) are documentation and host tests only. ESP32-over-BLE is
+protocol proposals P1 to P5 in [`docs/PROTOCOL.md`](PROTOCOL.md) ("Proposals":
+specified, not implemented) are documentation and host tests only. Proposal P6
+(challenge-response authentication) is implemented on the Pi, host-tested only.
+ESP32-over-BLE is
 the default supported target and the Linux/Raspberry Pi Wi-Fi host bridge is the
 second supported first-class target; the 2026-11-18 Pi 3B+ sitting ran Part A
 steps 1 to 7 of the bench sheet, from `v0.3.28-rc.1` to `v0.3.28-rc.2`, see
