@@ -40,7 +40,7 @@ from .bluez import (
     read_adapter,
     set_device_blocked,
 )
-from .bridge import Bridge
+from .bridge import Bridge, ClientAuthError, authenticate_client
 from .discovery import DISCOVERY_PORT, DiscoveryResponder
 from .inputs import (
     IDLE_POWEROFF_TIMEOUT,
@@ -157,10 +157,17 @@ async def _pair_window(
                     f"(default {DEFAULT_PAIR_TOKEN_FILE})"
                 )
                 return 1
-            await client.send_json({"type": "auth", "token": token})
-            reply = await asyncio.wait_for(client.recv_json(), 5)
-            if reply.get("type") != "auth_ok":
-                print("authentication failed; check --token-file")
+            try:
+                await authenticate_client(
+                    client,
+                    hello,
+                    token,
+                    host=args.host,
+                    allow_legacy_token=getattr(args, "allow_legacy_token", False),
+                    timeout=5.0,
+                )
+            except ClientAuthError as exc:
+                print(str(exc))
                 return 1
         message: dict[str, Any] = {
             "type": "pairing",
@@ -481,6 +488,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--host",
         default="127.0.0.1",
         help="control endpoint host for 'pair' (default 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--allow-legacy-token",
+        action="store_true",
+        help=(
+            "with 'pair', allow sending the plaintext legacy token to a "
+            "non-loopback host that does not offer challenge authentication"
+        ),
     )
     parser.add_argument(
         "--advertise-mdns",
@@ -968,7 +983,10 @@ async def _run(args: argparse.Namespace) -> int:
                     )
             from .ble_gatt import BluezGattPeripheral
 
-            hosts = lambda: [address for address in _local_addresses() if address != "127.0.0.1"]
+            def hosts() -> list[str]:
+                return [
+                    address for address in _local_addresses() if address != "127.0.0.1"
+                ]
             ble = BluezGattPeripheral(
                 bridge,
                 adapter=args.ble_adapter,

@@ -9,6 +9,21 @@ This file records what each release contains; hardware evidence stays in
 
 ### Raspberry Pi bridge
 
+- **WebSocket challenge-response authentication (`PROTOCOL.md` P6, host-tested only).**
+  When a token is configured, the Pi daemon now sends `"authMode":"challenge"`
+  and a fresh 32-byte lowercase-hex `"authNonce"` in the initial `hello` (later
+  `hello` replies keep `"authMode"` and omit `"authNonce"`), verifies version 2
+  HMAC-SHA256 client proofs in constant time, and replies with
+  `{"type":"auth_ok","version":2,"proof":"..."}` for mutual authentication while
+  keeping legacy `{"type":"auth","token":"..."}` compatibility. Failed attempts
+  of either kind are rate-limited per source IP address (10 failures in 60 s,
+  bounded tracked-source table, IPv4-mapped IPv6 normalized to IPv4, no
+  loopback exemption; proxied TLS clients on the Pi share one source address
+  and limit). `wmr-bridge pair` and `pi/tools/wifi_probe.py` share one client
+  auth helper that uses challenge-response when offered, verifies the server
+  proof, and refuses legacy plaintext tokens off loopback unless
+  `--allow-legacy-token` is passed. Host-tested only (no Pi hardware run); the
+  companion app side ships in `wmr-companion` separately.
 - **Serial/UART Bluetooth (`hci_uart`) defaults to provisioning-only BLE (`ONY-1888`, `ONY-1896`).**
   During the 2026-11-29 Aura 3DoF bench on `0.3.28-rc.3` with Option C BLE load
   cuts enabled, the Pi 3B+ onboard `BCM4345C0` (`hci_uart_bcm`) hit

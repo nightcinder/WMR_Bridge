@@ -30,7 +30,11 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wmr_bridge import __version__, ws as wsmod  # noqa: E402
-from wmr_bridge.bridge import HAND_NAMES  # noqa: E402
+from wmr_bridge.bridge import (  # noqa: E402
+    HAND_NAMES,
+    ClientAuthError,
+    authenticate_client,
+)
 from wmr_bridge.decode import decode_frame  # noqa: E402
 from wmr_bridge.protocol import (  # noqa: E402
     Reassembler,
@@ -411,12 +415,20 @@ async def run(args: argparse.Namespace) -> int:
             print("server requires a token; pass --token or --token-file", file=sys.stderr)
             await client.close(4401, "token missing")
             return 2
-        await client.send_json({"type": "auth", "token": token})
-        auth = await asyncio.wait_for(client.recv_json(), 5)
-        print("auth:", auth)
-        if auth.get("type") != "auth_ok":
+        try:
+            auth = await authenticate_client(
+                client,
+                hello,
+                token,
+                host=args.host,
+                allow_legacy_token=getattr(args, "allow_legacy_token", False),
+                timeout=5.0,
+            )
+        except ClientAuthError as exc:
+            print(f"auth: {exc}", file=sys.stderr)
             await client.close(4401, "authentication failed")
             return 2
+        print("auth:", {key: value for key, value in auth.items() if key != "proof"})
     await client.send_json({"type": "subscribe", "stream": args.stream})
     reply = await asyncio.wait_for(client.recv_json(), 5)
     print("subscribe:", reply)
@@ -567,7 +579,7 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -575,6 +587,14 @@ def main() -> int:
     parser.add_argument("--stream", choices=("raw", "decoded", "batched"), default="batched")
     parser.add_argument("--token")
     parser.add_argument("--token-file")
+    parser.add_argument(
+        "--allow-legacy-token",
+        action="store_true",
+        help=(
+            "allow sending the plaintext legacy token to a non-loopback host "
+            "that does not offer challenge authentication"
+        ),
+    )
     parser.add_argument("--duration", type=float, default=10.0, help="seconds to run (0 = forever)")
     parser.add_argument("--report-interval", type=float, default=2.0)
     parser.add_argument("--ping-interval", type=float, default=2.0)
@@ -591,7 +611,11 @@ def main() -> int:
         action="store_true",
         help="exit non-zero unless the Sitting P gates pass",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
     try:
         return asyncio.run(run(args))
     except KeyboardInterrupt:

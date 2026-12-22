@@ -656,6 +656,8 @@ shipped the `0.3.23` package, `v0.3.24` shipped the `0.3.24` package, `v0.3.25` 
   "handFilter": ["LEFT", "RIGHT"],
   "hostname": "wmr-pi",
   "authRequired": true,
+  "authMode": "challenge",
+  "authNonce": "<64 lowercase hex>",
   "upgradeCapable": true,
   "upgradePreReleaseCapable": true,
   "streams": ["raw", "decoded", "batched"],
@@ -942,25 +944,67 @@ Coexistence with TCP:
 
 ### Authentication
 
-If `authRequired` is true, the client must send, within 5 seconds:
+If `authRequired` is true, the initial `hello` carries `"authMode":"challenge"`
+and a fresh 32-byte `"authNonce"` (64 lowercase hex characters). Without a
+token neither field is sent. A later `hello` sent in reply to `{"type":"hello"}`
+keeps `"authMode"` and omits `"authNonce"`. The client must authenticate within
+5 seconds (host-tested only; the companion app side ships in `wmr-companion`
+separately):
+
+```json
+{
+  "type": "auth",
+  "version": 2,
+  "bridge_id": "wmr-pi-0123456789",
+  "clientNonce": "<64 lowercase hex>",
+  "proof": "<64 lowercase hex HMAC-SHA256>"
+}
+```
+
+The exact HMAC transcripts are defined in
+[PROTOCOL.md](PROTOCOL.md#p6-pi-challenge-response-authentication-summary).
+Success is `{"type":"auth_ok","version":2,"proof":"<64 lowercase hex>"}` so the
+client verifies the bridge also holds the shared token. For backward
+compatibility with older apps, the legacy token message is still accepted and
+answered with plain `{"type":"auth_ok"}`:
 
 ```json
 {"type": "auth", "token": "<shared token>"}
 ```
 
-Success is `{"type":"auth_ok"}`. Failure sends
-`{"type":"error","code":"auth_failed"}` and closes with WebSocket close code
-`4401`. No control message other than `auth` is processed before
-authentication.
+A message that carries both `token` and any version 2 field (`version`,
+`bridge_id`, `clientNonce`, `proof`) is evaluated as version 2 only. Malformed
+messages, wrong versions, non-ASCII inputs, or wrong proofs/tokens return
+`{"type":"error","code":"auth_failed"}` and close with WebSocket close code
+`4401`. Each connection's nonce is valid for one attempt within the 5-second
+bound. No control message other than `auth` is processed before authentication.
 
-The token is a shared secret, not a user account. It is compared in constant
-time. A token is required whenever the daemon listens on a non-loopback
-address: `--bind` defaults to `127.0.0.1`, and binding to a LAN address
-without `--token`/`--token-file` exits with an error instead of starting. This
-is the path the owner runs (Pi on the LAN, phone connecting to it), so configure
-`--token-file /etc/wmr-bridge/token`. `--insecure-no-token` overrides the check
-for deliberate lab use only. It is unsafe because every host that can reach the
-port can subscribe. With no token on loopback, only local clients can connect.
+Failed authentication attempts of either kind are rate-limited per source IP
+address (without port; IPv4-mapped IPv6 addresses map to their IPv4 address,
+with a bounded tracked-source table and no loopback exemption). After 10
+failures in 60 seconds, further attempts from that address receive
+`auth_failed` and close `4401` without checking the credential until the window
+has passed. Refused attempts do not extend the window, a timeout with no
+message does not count, and a successful authentication clears the count.
+Clients connecting through a TLS proxy on the Pi (`stunnel` or `nginx` on
+loopback) share one source address at the daemon and therefore share one
+attempt limit.
+
+`wmr-bridge pair` and `pi/tools/wifi_probe.py` use challenge-response when
+offered and stop if the server proof is missing or invalid. When challenge
+authentication is not offered, they send the legacy token only to loopback
+hosts (`127.0.0.0/8`, `::1`, or `localhost`) unless `--allow-legacy-token` is
+passed.
+
+The token is a shared secret, not a user account. Proofs and legacy tokens are
+compared in constant time. A token is required whenever the daemon listens on a
+non-loopback address: `--bind` defaults to `127.0.0.1`, and binding to a LAN
+address without `--token`/`--token-file` exits with an error instead of
+starting. This is the path the owner runs (Pi on the LAN, phone connecting to
+it), so configure `--token-file /etc/wmr-bridge/token`. `--insecure-no-token`
+overrides the check for deliberate lab use only. It is unsafe because every
+host that can reach the port can subscribe. With no token on loopback, only
+local clients can connect.
 
 ### Control messages
 
@@ -970,8 +1014,9 @@ port can subscribe. With no token on loopback, only local clients can connect.
 | `{"type":"unsubscribe"}` | `{"type":"unsubscribed"}` |
 | `{"type":"status"}` | a `status` object (below) |
 | `{"type":"ping","id":N,"t":ms}` | `{"type":"pong","id":N,"t":ms,"serverTimeUs":...}` |
-| `{"type":"hello"}` | another `hello` |
-| `{"type":"auth","token":"..."}` | `auth_ok` or `auth_failed` |
+| `{"type":"hello"}` | another `hello` (keeps `authMode`, omits `authNonce`) |
+| `{"type":"auth","version":2,"bridge_id":"...","clientNonce":"...","proof":"..."}` | `{"type":"auth_ok","version":2,"proof":"..."}` or `auth_failed` |
+| `{"type":"auth","token":"..."}` (legacy) | `{"type":"auth_ok"}` or `auth_failed` |
 | `{"type":"calibration","hand":"LEFT"\|"RIGHT"\|0\|1,"offset":N}` | one tagged binary FF13 window (below) |
 | `{"type":"pairing","action":"open","seconds":N}` or `{"type":"pairing","action":"close"}` | `{"type":"pairing","open":true\|false,"seconds":N\|null}` |
 | `{"type":"upgrade"}` or `{"type":"upgrade","channel":"stable"\|"prerelease"}` | `{"type":"upgrade_status","state":"started"\|"busy"\|"error","code":...}` |
@@ -1266,10 +1311,12 @@ safeguards below are enforced by the daemon. The transport is still plaintext.
   `/run/wmr-bridge-upgrade/upgrade.lock` and rate limits. A token holder on the
   LAN can ask root to install the next signed release, but cannot choose
   release contents.
-- WebSocket clients have no rate limit and no authorisation beyond the token,
-  and the daemon itself has no TLS. UDP discovery replies are rate-limited per
-  source but carry no secret. Treat it as bench equipment with a small, local
-  attack surface.
+- WebSocket authentication enforces a per-source attempt limit (10 failed
+  attempts in 60 s per source address, with no loopback exemption); stream
+  traffic itself has no rate limit, there is no authorisation beyond the shared
+  token, and the daemon itself has no TLS. UDP discovery replies are
+  rate-limited per source and carry no secret. Treat it as bench equipment with
+  a small, local attack surface.
 
 ### TLS termination
 
@@ -1282,9 +1329,11 @@ phone (wss) --TLS--> stunnel or nginx on the Pi --ws://127.0.0.1--> wmr_bridge
 ```
 
 Keep the daemon on loopback (`--bind 127.0.0.1`) so only the terminator can
-reach it, and keep the bearer token. TLS protects data in transit. The token
+reach it, and keep the shared token. TLS protects data in transit. The token
 still authorises the client. Do not add `--insecure-no-token` because the
-listener is TLS-wrapped.
+listener is TLS-wrapped. Note that because the terminator forwards connections
+over loopback, all proxied clients present one source address (`127.0.0.1` or
+`::1`) to `wmr_bridge` and therefore share one authentication attempt limit.
 
 stunnel (simplest). `/etc/stunnel/wmr-bridge.conf`:
 

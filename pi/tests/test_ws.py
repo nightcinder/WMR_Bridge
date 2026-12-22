@@ -685,5 +685,46 @@ class UpgradeControlTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class ChallengeAuthWebSocketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_v2_auth_over_websocket_and_4401_on_bad_proof(self) -> None:
+        from wmr_bridge.bridge import authenticate_client
+
+        bridge = Bridge(token="k3J9-test-token-not-a-secret", bridge_id="wmr-pi-0123456789")
+        server = BridgeServer(bridge, host="127.0.0.1", port=0)
+        await server.start()
+        self.addAsyncCleanup(server.close)
+
+        client = await wsmod.connect("127.0.0.1", server.port, "/wmr", timeout=5)
+        self.addAsyncCleanup(client.close)
+        hello = await asyncio.wait_for(client.recv_json(), 2)
+        self.assertEqual(hello["authMode"], "challenge")
+        self.assertIn("authNonce", hello)
+        reply = await authenticate_client(
+            client, hello, "k3J9-test-token-not-a-secret", host="127.0.0.1"
+        )
+        self.assertEqual(reply["type"], "auth_ok")
+        self.assertEqual(reply["version"], 2)
+
+        bad_client = await wsmod.connect("127.0.0.1", server.port, "/wmr", timeout=5)
+        self.addAsyncCleanup(bad_client.close)
+        await asyncio.wait_for(bad_client.recv_json(), 2)
+        await bad_client.send_json(
+            {
+                "type": "auth",
+                "version": 2,
+                "bridge_id": "wmr-pi-0123456789",
+                "clientNonce": "0" * 64,
+                "proof": "1" * 64,
+            }
+        )
+        self.assertEqual(
+            await asyncio.wait_for(bad_client.recv_json(), 2),
+            {"type": "error", "code": "auth_failed"},
+        )
+        with self.assertRaises(wsmod.WebSocketClosed) as closed:
+            await asyncio.wait_for(bad_client.recv(), 2)
+        self.assertEqual(closed.exception.code, 4401)
+
+
 if __name__ == "__main__":
     unittest.main()

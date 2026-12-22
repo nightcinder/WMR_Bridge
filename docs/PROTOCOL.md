@@ -1303,11 +1303,12 @@ On the Pi's BLE fallback, behavior depends on whether Option C BLE load cuts are
 
 # Proposals (specified, NOT implemented, NOT part of the spec above)
 
-Status of every item in this section: **specified, not implemented.** No
-firmware, Pi or app code does any of this at the time of writing. The text is
-here so the wire change is reviewed before code is written. Nothing below has
-been run on hardware. When an item is implemented, move it into the section it
-belongs to and delete it here.
+Status of items P1 to P5 in this section: **specified, not implemented.** No
+firmware, Pi or app code does P1 to P5 at the time of writing. P6 is
+implemented on the Pi daemon and local Pi clients (**host-tested only**; no Pi
+hardware run), while the companion app side ships in `wmr-companion` separately.
+Nothing below has been run on hardware. When an item is implemented across both
+sides, move it into the section it belongs to and delete it here.
 
 The FF12 version 2 batching sketch that used to be here is the implemented
 [FF14](#batched-decoded-stream-ff14-version-2-implemented-in-firmware-run-on-hardware-user-reported)
@@ -1448,13 +1449,17 @@ the contract; full text in
 
 ## P6. Pi challenge-response authentication (summary)
 
-Status: specified, not implemented. The Pi and app implementations follow in a
-later revision. Full text, including the threat properties and residual risks:
-[SECURITY.md](SECURITY.md#pi-challenge-response-authentication-specified-not-implemented).
+Status: Pi daemon and local Pi clients (`wmr-bridge pair`, `pi/tools/wifi_probe.py`)
+implemented (**host-tested only**; no Pi hardware run). The companion app side
+ships in `wmr-companion` separately. Full text, including the threat properties
+and residual risks:
+[SECURITY.md](SECURITY.md#pi-challenge-response-authentication).
 
 The Pi WebSocket keeps the shared token as the HMAC key and never sends it.
-When authentication is required, `hello` gains `"authMode":"challenge"` and
-`"authNonce":"<64 hex>"`. After checking `hello.bridge_id`, the client sends:
+When authentication is required, the initial `hello` on each connection carries
+`"authMode":"challenge"` and `"authNonce":"<64 hex>"` (a later `hello` sent in
+reply to `{"type":"hello"}` keeps `"authMode"` and omits `"authNonce"`). After
+checking `hello.bridge_id`, the client sends:
 
 ```json
 {"type":"auth","version":2,"bridge_id":"<hello.bridge_id>","clientNonce":"<64 hex>","proof":"<64 hex>"}

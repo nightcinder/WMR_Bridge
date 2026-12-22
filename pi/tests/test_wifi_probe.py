@@ -307,5 +307,163 @@ class JsonOutAndGateRunTests(unittest.IsolatedAsyncioTestCase):
             await server.close()
 
 
+class ProbeChallengeAuthTests(unittest.IsolatedAsyncioTestCase):
+    def _args(self, port: int, **overrides) -> argparse.Namespace:
+        values = {
+            "host": "127.0.0.1",
+            "port": port,
+            "path": "/wmr",
+            "stream": "batched",
+            "token": "k3J9-test-token-not-a-secret",
+            "token_file": None,
+            "duration": 0.15,
+            "report_interval": 10.0,
+            "ping_interval": 0.05,
+            "discover": False,
+            "discovery_port": 8765,
+            "discovery_timeout": 0.1,
+            "json_out": None,
+            "assert_gates": False,
+            "allow_legacy_token": False,
+        }
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    async def test_probe_authenticates_with_challenge_and_hides_secrets(self) -> None:
+        bridge = Bridge(
+            token="k3J9-test-token-not-a-secret",
+            bridge_id="wmr-pi-0123456789",
+            batch_max=4,
+            batch_hold_ms=5,
+        )
+        server = BridgeServer(bridge, host="127.0.0.1", port=0)
+        await server.start()
+        try:
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                rc = await run_probe(self._args(server.port))
+            self.assertEqual(rc, 0)
+            combined = stdout.getvalue() + stderr.getvalue()
+            self.assertIn("'version': 2", stdout.getvalue())
+            self.assertNotIn("k3J9-test-token-not-a-secret", combined)
+            self.assertNotIn("'proof'", combined)
+            self.assertNotIn('"proof"', combined)
+        finally:
+            await server.close()
+
+    async def test_probe_stops_when_server_proof_is_missing_or_wrong(self) -> None:
+        import asyncio
+        from wmr_bridge import ws as wsmod
+
+        for bad_reply in (
+            {"type": "auth_ok"},
+            {"type": "auth_ok", "version": 2, "proof": "0" * 64},
+        ):
+            received: list[dict] = []
+
+            async def fake_server(websocket: wsmod.WebSocket, reply=bad_reply) -> None:
+                await websocket.send_json(
+                    {
+                        "type": "hello",
+                        "protocol": 1,
+                        "bridge_id": "wmr-pi-0123456789",
+                        "authRequired": True,
+                        "authMode": "challenge",
+                        "authNonce": "11" * 32,
+                    }
+                )
+                received.append(await websocket.recv_json())
+                await websocket.send_json(reply)
+                try:
+                    received.append(await asyncio.wait_for(websocket.recv_json(), 0.2))
+                except (asyncio.TimeoutError, wsmod.WebSocketClosed):
+                    pass
+
+            server = await wsmod.serve(fake_server, host="127.0.0.1", port=0)
+            port = server.sockets[0].getsockname()[1]
+            try:
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    rc = await run_probe(self._args(port))
+                self.assertEqual(rc, 2)
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0]["version"], 2)
+                self.assertNotIn("token", received[0])
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    async def test_probe_refuses_legacy_downgrade_off_loopback_unless_flagged(
+        self,
+    ) -> None:
+        import asyncio
+        from unittest import mock
+        from wmr_bridge import ws as wsmod
+
+        received: list[dict] = []
+
+        async def legacy_server(websocket: wsmod.WebSocket) -> None:
+            await websocket.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "bridge_id": "wmr-pi-0123456789",
+                    "authRequired": True,
+                }
+            )
+            try:
+                msg = await asyncio.wait_for(websocket.recv_json(), 0.2)
+            except (asyncio.TimeoutError, wsmod.WebSocketClosed):
+                return
+            received.append(msg)
+            await websocket.send_json({"type": "auth_ok"})
+            sub = await websocket.recv_json()
+            received.append(sub)
+            await websocket.send_json({"type": "subscribed", "stream": "batched"})
+            try:
+                while True:
+                    req = await websocket.recv_json()
+                    if req.get("type") == "status":
+                        await websocket.send_json({"type": "status", "dropped": 0})
+            except wsmod.WebSocketClosed:
+                pass
+
+        server = await wsmod.serve(legacy_server, host="127.0.0.1", port=0)
+        port = server.sockets[0].getsockname()[1]
+        real_connect = wsmod.connect
+
+        async def connect_local(_host, target_port, path="/wmr", **kwargs):
+            return await real_connect("127.0.0.1", target_port, path, **kwargs)
+
+        try:
+            stderr = io.StringIO()
+            with mock.patch("tools.wifi_probe.wsmod.connect", side_effect=connect_local):
+                with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                    rc = await run_probe(self._args(port, host="192.0.2.10"))
+            self.assertEqual(rc, 2)
+            self.assertIn("--allow-legacy-token", stderr.getvalue())
+            self.assertEqual(received, [])
+
+            with mock.patch("tools.wifi_probe.wsmod.connect", side_effect=connect_local):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    rc = await run_probe(
+                        self._args(port, host="192.0.2.10", allow_legacy_token=True)
+                    )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                received[0], {"type": "auth", "token": "k3J9-test-token-not-a-secret"}
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    def test_allow_legacy_token_flag_parses(self) -> None:
+        from tools.wifi_probe import _build_parser
+
+        parser = _build_parser()
+        self.assertFalse(parser.parse_args([]).allow_legacy_token)
+        self.assertTrue(parser.parse_args(["--allow-legacy-token"]).allow_legacy_token)
+
+
 if __name__ == "__main__":
     unittest.main()
