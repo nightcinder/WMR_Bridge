@@ -74,14 +74,23 @@ log() {
 # postcondition check instead of being killed by systemd.
 run_bounded() {
     RUN_BOUNDED_SKIPPED=0
+    use_deadline=1
+    if [ "${1:-}" = "--no-deadline" ]; then
+        use_deadline=0
+        shift
+    fi
     cap="$1"
     shift
-    left=$((DEADLINE_EPOCH - $(date +%s) - SAMPLE_RESERVE_S))
-    [ "$left" -gt "$cap" ] && left="$cap"
-    if [ "$left" -le 0 ]; then
-        RUN_BOUNDED_SKIPPED=1
-        log "deadline ${DEADLINE_S}s: skipping $*"
-        return 124
+    if [ "$use_deadline" -eq 1 ]; then
+        left=$((DEADLINE_EPOCH - $(date +%s) - SAMPLE_RESERVE_S))
+        [ "$left" -gt "$cap" ] && left="$cap"
+        if [ "$left" -le 0 ]; then
+            RUN_BOUNDED_SKIPPED=1
+            log "deadline ${DEADLINE_S}s: skipping $*"
+            return 124
+        fi
+    else
+        left="$cap"
     fi
     timeout "$left" "$@"
 }
@@ -90,8 +99,7 @@ ensure_daemon_started() {
     if [ "${DAEMON_START_ATTEMPTED:-0}" -eq 0 ]; then
         DAEMON_START_ATTEMPTED=1
         log "cleanup: starting ${DAEMON_SERVICE}"
-        DEADLINE_EPOCH=$(( $(date +%s) + STEP_TIMEOUT_S + SAMPLE_RESERVE_S ))
-        run_bounded "$STEP_TIMEOUT_S" systemctl start "$DAEMON_SERVICE" ||
+        run_bounded --no-deadline "$STEP_TIMEOUT_S" systemctl start "$DAEMON_SERVICE" ||
             log "cleanup: ${DAEMON_SERVICE} start failed or timed out"
     fi
 }
