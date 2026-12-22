@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -45,6 +46,24 @@ esac
 exit 0
 """
 
+# Records the background sleep's PID, then becomes the real sleep (exec keeps
+# the PID). The script's down window is the only sleep it runs.
+SLEEP_STUB = """#!/bin/sh
+printf '%s\\n' "$$" > "__PIDFILE__"
+exec "__REAL_SLEEP__" "$@"
+"""
+
+# Loaded through BASH_ENV. Right before the script runs `sleep_pid=$!`, the
+# background sleep has been forked but its PID is not stored yet. This hook
+# waits until the sleep stub has recorded its PID, then sends SIGINT to the
+# shell. That is the window in which the trap runs with sleep_pid empty.
+DEBUG_HOOK = """trap 'if [ "$BASH_COMMAND" = "sleep_pid=\\$!" ]; then
+    n=0
+    while [ ! -s "$WLAN_TEST_SLEEP_PIDFILE" ] && [ "$n" -lt 2000000 ]; do n=$((n + 1)); done
+    kill -INT $$
+fi' DEBUG
+"""
+
 SYSTEMCTL_STUB = """#!/bin/sh
 case "$*" in
     "show -p ActiveState --value wmr-bridge-bt-recover.service")
@@ -53,6 +72,19 @@ case "$*" in
 esac
 exit 0
 """
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _kill_if_alive(pid: int) -> None:
+    if _pid_alive(pid):
+        os.kill(pid, signal.SIGKILL)
 
 
 class WlanCycleTests(unittest.TestCase):
@@ -149,6 +181,49 @@ class WlanCycleTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 130, msg=err)
         self.assertIn("link set wlan0 up", self.ip_calls())
         self.assertIn("signal: INT", err)
+
+    def test_signal_before_the_sleep_pid_is_stored_still_reaps_the_sleep(self) -> None:
+        real_sleep = shutil.which("sleep")
+        self.assertIsNotNone(real_sleep)
+        pid_file = self.tmp / "sleep.pid"
+        (self.bin_dir / "sleep").write_text(
+            SLEEP_STUB.replace("__PIDFILE__", str(pid_file)).replace(
+                "__REAL_SLEEP__", str(real_sleep)
+            ),
+            encoding="utf-8",
+        )
+        (self.bin_dir / "sleep").chmod(0o755)
+        hook = self.tmp / "debug_hook.sh"
+        hook.write_text(DEBUG_HOOK, encoding="utf-8")
+        out_path = self.tmp / "stdout.txt"
+        err_path = self.tmp / "stderr.txt"
+        # Files, not pipes: an orphaned sleep would hold pipes open and block.
+        with out_path.open("w", encoding="utf-8") as out, err_path.open(
+            "w", encoding="utf-8"
+        ) as err:
+            proc = subprocess.run(
+                self.args("30"),
+                env=self.env(
+                    BASH_ENV=str(hook),
+                    WLAN_TEST_SLEEP_PIDFILE=str(pid_file),
+                ),
+                stdout=out,
+                stderr=err,
+                timeout=20,
+                check=False,
+            )
+        stderr = err_path.read_text(encoding="utf-8")
+        self.assertEqual(proc.returncode, 130, msg=stderr)
+        self.assertIn("signal: INT", stderr)
+        self.assertIn("link set wlan0 up", self.ip_calls())
+        # The hook only signals after the stub recorded the sleep PID.
+        self.assertTrue(pid_file.is_file(), "sleep stub never ran")
+        sleep_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        self.addCleanup(_kill_if_alive, sleep_pid)
+        self.assertFalse(
+            _pid_alive(sleep_pid),
+            msg=f"background sleep {sleep_pid} survived the signal",
+        )
 
     def test_refuses_while_recovery_is_running(self) -> None:
         # The oneshot is `activating` while its ladder runs; `is-active`
