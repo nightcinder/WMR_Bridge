@@ -15,11 +15,14 @@ import asyncio
 import fcntl
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
+import secrets
 import socket
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
@@ -83,6 +86,17 @@ UPGRADE_RATE_BURST = 2
 # `inspect_wifi()`/`inspect_uplink()` shell out to `iw`/NetworkManager with
 # subprocess timeouts, so re-sample at most this often and off the event loop.
 NETWORK_REFRESH_INTERVAL_S = 10.0
+AUTH_PROTOCOL_VERSION = 2
+AUTH_MODE_CHALLENGE = "challenge"
+AUTH_CLIENT_DOMAIN = "WMR-AUTH-V1 client"
+AUTH_SERVER_DOMAIN = "WMR-AUTH-V1 server"
+AUTH_NONCE_BYTES = 32
+AUTH_HEX_LENGTH = AUTH_NONCE_BYTES * 2
+DEFAULT_AUTH_MAX_FAILURES = 10
+DEFAULT_AUTH_WINDOW_S = 60.0
+DEFAULT_AUTH_MAX_TRACKED_SOURCES = 256
+_LOWER_HEX_CHARS = frozenset("0123456789abcdef")
+_AUTH_V2_FIELDS = ("version", "bridge_id", "clientNonce", "proof")
 LOG = logging.getLogger(__name__)
 
 
@@ -221,6 +235,235 @@ def _tokens_equal(candidate: str, expected: str) -> bool:
         return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
     except UnicodeEncodeError:
         return False
+
+
+def is_lower_hex_64(value: Any) -> bool:
+    """True when ``value`` is a 64-character lowercase hexadecimal string."""
+
+    return (
+        isinstance(value, str)
+        and len(value) == AUTH_HEX_LENGTH
+        and all(ch in _LOWER_HEX_CHARS for ch in value)
+    )
+
+
+def compute_client_proof(
+    token: str, bridge_id: str, server_nonce: str, client_nonce: str
+) -> str:
+    """Compute the version 2 client HMAC-SHA256 proof (docs/PROTOCOL.md P6)."""
+
+    transcript = f"{AUTH_CLIENT_DOMAIN}\n{bridge_id}\n{server_nonce}\n{client_nonce}"
+    return hmac.new(
+        token.encode("utf-8"), transcript.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+def compute_server_proof(
+    token: str, bridge_id: str, server_nonce: str, client_nonce: str
+) -> str:
+    """Compute the version 2 server HMAC-SHA256 proof (docs/PROTOCOL.md P6)."""
+
+    transcript = f"{AUTH_SERVER_DOMAIN}\n{bridge_id}\n{client_nonce}\n{server_nonce}"
+    return hmac.new(
+        token.encode("utf-8"), transcript.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+def is_loopback_host(host: str) -> bool:
+    """True only for ``127.0.0.0/8``, ``::1`` (or IPv4-mapped loopback) or ``localhost``."""
+
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    if cleaned.lower() == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_loopback
+
+
+def normalize_source_address(peer: Any) -> str:
+    """Extract the peer IP address without port; unwrap IPv4-mapped IPv6."""
+
+    raw: str | None = None
+    if isinstance(peer, tuple) and peer:
+        if isinstance(peer[0], str):
+            raw = peer[0]
+    elif isinstance(peer, str):
+        raw = peer
+    if not raw:
+        return "unknown"
+    cleaned = raw.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return cleaned or "unknown"
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return str(addr.ipv4_mapped)
+    return str(addr)
+
+
+class AuthRateLimiter:
+    """Bounded per-source sliding-window limiter for failed auth attempts."""
+
+    def __init__(
+        self,
+        *,
+        max_failures: int = DEFAULT_AUTH_MAX_FAILURES,
+        window_s: float = DEFAULT_AUTH_WINDOW_S,
+        max_tracked_sources: int = DEFAULT_AUTH_MAX_TRACKED_SOURCES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_failures = max(1, max_failures)
+        self.window_s = max(0.0, window_s)
+        self.max_tracked_sources = max(1, max_tracked_sources)
+        self._clock = clock
+        self._failures: dict[str, deque[float]] = {}
+
+    def _prune(self, source: str, now: float) -> deque[float] | None:
+        entries = self._failures.get(source)
+        if entries is None:
+            return None
+        while entries and now - entries[0] >= self.window_s:
+            entries.popleft()
+        if not entries:
+            del self._failures[source]
+            return None
+        return entries
+
+    def _prune_all(self, now: float) -> None:
+        expired = []
+        for source, entries in self._failures.items():
+            while entries and now - entries[0] >= self.window_s:
+                entries.popleft()
+            if not entries:
+                expired.append(source)
+        for source in expired:
+            del self._failures[source]
+
+    def is_blocked(self, source: str) -> bool:
+        now = self._clock()
+        entries = self._prune(source, now)
+        return entries is not None and len(entries) >= self.max_failures
+
+    def record_failure(self, source: str) -> None:
+        now = self._clock()
+        entries = self._prune(source, now)
+        if entries is None:
+            if len(self._failures) >= self.max_tracked_sources:
+                self._prune_all(now)
+            while len(self._failures) >= self.max_tracked_sources:
+                del self._failures[next(iter(self._failures))]
+            entries = deque()
+            self._failures[source] = entries
+        else:
+            del self._failures[source]
+            self._failures[source] = entries
+        entries.append(now)
+
+    def record_success(self, source: str) -> None:
+        self._failures.pop(source, None)
+
+
+class ClientAuthError(Exception):
+    """Raised when client-side WebSocket authentication fails or is refused."""
+
+
+async def authenticate_client(
+    client: wsmod.WebSocket,
+    hello: dict[str, Any],
+    token: str,
+    *,
+    host: str,
+    allow_legacy_token: bool = False,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Authenticate a client WebSocket using challenge-response when offered.
+
+    When ``hello`` announces ``authMode == "challenge"``, sends a version 2
+    HMAC-SHA256 proof and verifies the server's proof before returning. When
+    challenge authentication is not offered, sends the legacy token only to a
+    loopback host (``127.0.0.0/8``, ``::1`` or ``localhost``) or when
+    ``allow_legacy_token`` is True.
+    """
+
+    if hello.get("authMode") == AUTH_MODE_CHALLENGE:
+        server_nonce = hello.get("authNonce")
+        if not is_lower_hex_64(server_nonce):
+            raise ClientAuthError(
+                "server offered challenge authentication without a valid authNonce"
+            )
+        bridge_id = hello.get("bridge_id")
+        if not isinstance(bridge_id, str) or not bridge_id:
+            raise ClientAuthError("server hello is missing bridge_id")
+        client_nonce = secrets.token_hex(AUTH_NONCE_BYTES)
+        try:
+            client_proof = compute_client_proof(
+                token, bridge_id, server_nonce, client_nonce
+            )
+            expected_server_proof = compute_server_proof(
+                token, bridge_id, server_nonce, client_nonce
+            )
+        except UnicodeEncodeError as exc:
+            raise ClientAuthError(
+                "authentication parameters are not valid UTF-8"
+            ) from exc
+        try:
+            await client.send_json(
+                {
+                    "type": "auth",
+                    "version": AUTH_PROTOCOL_VERSION,
+                    "bridge_id": bridge_id,
+                    "clientNonce": client_nonce,
+                    "proof": client_proof,
+                }
+            )
+            reply = await asyncio.wait_for(client.recv_json(), timeout)
+        except (
+            asyncio.TimeoutError,
+            wsmod.WebSocketClosed,
+            wsmod.WebSocketError,
+            OSError,
+        ) as exc:
+            raise ClientAuthError(f"authentication failed: {exc}") from exc
+        if not isinstance(reply, dict) or reply.get("type") != "auth_ok":
+            raise ClientAuthError("authentication failed; check --token-file")
+        version = reply.get("version")
+        server_proof = reply.get("proof")
+        if (
+            type(version) is not int
+            or version != AUTH_PROTOCOL_VERSION
+            or not is_lower_hex_64(server_proof)
+            or not _tokens_equal(server_proof, expected_server_proof)
+        ):
+            raise ClientAuthError("server authentication proof is missing or invalid")
+        return reply
+
+    if not allow_legacy_token and not is_loopback_host(host):
+        raise ClientAuthError(
+            f"server at {host} did not offer challenge authentication; "
+            "refusing to send the plaintext token over a non-loopback link "
+            "(pass --allow-legacy-token to override)"
+        )
+    try:
+        await client.send_json({"type": "auth", "token": token})
+        reply = await asyncio.wait_for(client.recv_json(), timeout)
+    except (
+        asyncio.TimeoutError,
+        wsmod.WebSocketClosed,
+        wsmod.WebSocketError,
+        OSError,
+    ) as exc:
+        raise ClientAuthError(f"authentication failed: {exc}") from exc
+    if not isinstance(reply, dict) or reply.get("type") != "auth_ok":
+        raise ClientAuthError("authentication failed; check --token-file")
+    return reply
 
 
 class FrameSink(Protocol):
@@ -403,6 +646,10 @@ class Bridge:
         batch_hold_ms: float = 5.0,
         fragment_capacity: int = DEFAULT_FRAGMENT_CAPACITY,
         auth_timeout_s: float = 5.0,
+        auth_max_failures: int = DEFAULT_AUTH_MAX_FAILURES,
+        auth_window_s: float = DEFAULT_AUTH_WINDOW_S,
+        auth_max_tracked_sources: int = DEFAULT_AUTH_MAX_TRACKED_SOURCES,
+        auth_clock: Callable[[], float] = time.monotonic,
         ping_interval_s: float = DEFAULT_PING_INTERVAL_S,
         pong_timeout_s: float = DEFAULT_PONG_TIMEOUT_S,
         allowed_hands: tuple[int, ...] | list[int] = (0, 1),
@@ -445,6 +692,12 @@ class Bridge:
         self.batch_hold_s = batch_hold_ms / 1000.0
         self.fragment_capacity = max(13, fragment_capacity)
         self.auth_timeout_s = auth_timeout_s
+        self._auth_limiter = AuthRateLimiter(
+            max_failures=auth_max_failures,
+            window_s=auth_window_s,
+            max_tracked_sources=auth_max_tracked_sources,
+            clock=auth_clock,
+        )
         self.ping_interval_s = ping_interval_s
         self.pong_timeout_s = pong_timeout_s
         self.hands = [HandStats(), HandStats()]
@@ -865,7 +1118,7 @@ class Bridge:
             payload["uplink"] = self.uplink
         return payload
 
-    def hello(self) -> dict[str, Any]:
+    def hello(self, *, auth_nonce: str | None = None) -> dict[str, Any]:
         transport = (
             "ethernet"
             if (self.uplink or {}).get("kind") == "ethernet"
@@ -888,6 +1141,10 @@ class Bridge:
             "batchMax": BATCH_MAX_COUNT,
             "fragmentCapacity": self.fragment_capacity,
         }
+        if self.token is not None:
+            payload["authMode"] = AUTH_MODE_CHALLENGE
+            if auth_nonce is not None:
+                payload["authNonce"] = auth_nonce
         calibration = self._calibration_info()
         if calibration is not None:
             payload["calibration"] = calibration
@@ -906,9 +1163,12 @@ class Bridge:
         LOG.info("client connected: %s", peer)
         try:
             await self.refresh_network()
-            await subscriber.send_json(self.hello())
-            if self.token is not None:
-                if not await self._authenticate(subscriber):
+            auth_nonce = (
+                secrets.token_hex(AUTH_NONCE_BYTES) if self.token is not None else None
+            )
+            await subscriber.send_json(self.hello(auth_nonce=auth_nonce))
+            if auth_nonce is not None:
+                if not await self._authenticate(subscriber, auth_nonce):
                     LOG.warning("client %s failed authentication", peer)
                     return
             while not subscriber.closed:
@@ -934,7 +1194,51 @@ class Bridge:
             if not websocket.closed:
                 await websocket.close()
 
-    async def _authenticate(self, subscriber: Subscriber) -> bool:
+    def _verify_auth_message(
+        self, message: dict[str, Any] | None, auth_nonce: str | None
+    ) -> dict[str, Any] | None:
+        if self.token is None or message is None or message.get("type") != "auth":
+            return None
+        if any(field in message for field in _AUTH_V2_FIELDS):
+            version = message.get("version")
+            bridge_id = message.get("bridge_id")
+            client_nonce = message.get("clientNonce")
+            proof = message.get("proof")
+            if (
+                type(version) is not int
+                or version != AUTH_PROTOCOL_VERSION
+                or not isinstance(bridge_id, str)
+                or bridge_id != self.bridge_id
+                or not is_lower_hex_64(auth_nonce)
+                or not is_lower_hex_64(client_nonce)
+                or not is_lower_hex_64(proof)
+            ):
+                return None
+            assert auth_nonce is not None
+            try:
+                expected = compute_client_proof(
+                    self.token, self.bridge_id, auth_nonce, client_nonce
+                )
+            except UnicodeEncodeError:
+                return None
+            if not _tokens_equal(proof, expected):
+                return None
+            server_proof = compute_server_proof(
+                self.token, self.bridge_id, auth_nonce, client_nonce
+            )
+            return {
+                "type": "auth_ok",
+                "version": AUTH_PROTOCOL_VERSION,
+                "proof": server_proof,
+            }
+        token = message.get("token")
+        if not isinstance(token, str) or not _tokens_equal(token, self.token):
+            return None
+        return {"type": "auth_ok"}
+
+    async def _authenticate(
+        self, subscriber: Subscriber, auth_nonce: str | None = None
+    ) -> bool:
         try:
             opcode, payload = await asyncio.wait_for(
                 subscriber.websocket.recv(), timeout=self.auth_timeout_s
@@ -942,19 +1246,28 @@ class Bridge:
         except (asyncio.TimeoutError, wsmod.WebSocketClosed):
             await subscriber.websocket.close(4401, "authentication required")
             return False
-        message = _parse_json(payload.decode("utf-8", errors="replace")) if opcode == wsmod.OP_TEXT else None
-        if (
-            message is None
-            or message.get("type") != "auth"
-            or not isinstance(message.get("token"), str)
-            or self.token is None
-            or not _tokens_equal(message["token"], self.token)
-        ):
+
+        source = normalize_source_address(subscriber.websocket.peer)
+        if self._auth_limiter.is_blocked(source):
             await subscriber.send_json({"type": "error", "code": "auth_failed"})
             await subscriber.websocket.close(4401, "authentication failed")
             return False
+
+        message = (
+            _parse_json(payload.decode("utf-8", errors="replace"))
+            if opcode == wsmod.OP_TEXT
+            else None
+        )
+        reply = self._verify_auth_message(message, auth_nonce)
+        if reply is None:
+            self._auth_limiter.record_failure(source)
+            await subscriber.send_json({"type": "error", "code": "auth_failed"})
+            await subscriber.websocket.close(4401, "authentication failed")
+            return False
+
+        self._auth_limiter.record_success(source)
         subscriber.authed = True
-        await subscriber.send_json({"type": "auth_ok"})
+        await subscriber.send_json(reply)
         return True
 
     async def _handle_control(self, subscriber: Subscriber, message: dict[str, Any]) -> bool:

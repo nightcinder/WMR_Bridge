@@ -1029,6 +1029,125 @@ class PairCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--token-file", out.getvalue())
         self.assertEqual(self.calls, [])
 
+    async def test_pair_uses_challenge_auth_and_rejects_bad_server_proof(self) -> None:
+        from wmr_bridge import ws as wsmod
+
+        received: list[dict] = []
+
+        async def bad_proof_server(websocket: wsmod.WebSocket) -> None:
+            await websocket.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "bridge_id": "wmr-pi-0123456789",
+                    "authRequired": True,
+                    "authMode": "challenge",
+                    "authNonce": "11" * 32,
+                }
+            )
+            msg = await websocket.recv_json()
+            received.append(msg)
+            await websocket.send_json(
+                {"type": "auth_ok", "version": 2, "proof": "0" * 64}
+            )
+            try:
+                received.append(await asyncio.wait_for(websocket.recv_json(), 0.2))
+            except (asyncio.TimeoutError, wsmod.WebSocketClosed):
+                pass
+
+        server = await wsmod.serve(bad_proof_server, host="127.0.0.1", port=0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            args = _build_parser().parse_args(
+                ["pair", "--port", str(port), "--token", "secret"]
+            )
+            with redirect_stdout(io.StringIO()) as out:
+                code = await _pair_window(args)
+            self.assertEqual(code, 1)
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0]["type"], "auth")
+            self.assertEqual(received[0]["version"], 2)
+            self.assertNotIn("token", received[0])
+            self.assertNotIn("secret", out.getvalue())
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    async def test_pair_legacy_downgrade_rules_and_flag(self) -> None:
+        from wmr_bridge import ws as wsmod
+
+        received: list[dict] = []
+
+        async def legacy_server(websocket: wsmod.WebSocket) -> None:
+            await websocket.send_json(
+                {
+                    "type": "hello",
+                    "protocol": 1,
+                    "bridge_id": "wmr-pi-0123456789",
+                    "authRequired": True,
+                }
+            )
+            try:
+                msg = await asyncio.wait_for(websocket.recv_json(), 0.3)
+            except (asyncio.TimeoutError, wsmod.WebSocketClosed):
+                return
+            received.append(msg)
+            await websocket.send_json({"type": "auth_ok"})
+            pairing_msg = await websocket.recv_json()
+            received.append(pairing_msg)
+            await websocket.send_json({"type": "pairing", "open": True, "manual": True})
+
+        server = await wsmod.serve(legacy_server, host="127.0.0.1", port=0)
+        port = server.sockets[0].getsockname()[1]
+        real_connect = wsmod.connect
+
+        async def connect_to_local(_host, target_port, path="/wmr", **kwargs):
+            return await real_connect("127.0.0.1", target_port, path, **kwargs)
+
+        try:
+            # Non-loopback without --allow-legacy-token must refuse and never send token.
+            args = _build_parser().parse_args(
+                ["pair", "--host", "192.0.2.10", "--port", str(port), "--token", "secret"]
+            )
+            with mock.patch("wmr_bridge.ws.connect", side_effect=connect_to_local):
+                with redirect_stdout(io.StringIO()) as out:
+                    code = await _pair_window(args)
+            self.assertEqual(code, 1)
+            self.assertIn("--allow-legacy-token", out.getvalue())
+            self.assertEqual(received, [])
+
+            # Non-loopback WITH --allow-legacy-token sends legacy token and succeeds.
+            args_allow = _build_parser().parse_args(
+                [
+                    "pair",
+                    "--host",
+                    "192.0.2.10",
+                    "--port",
+                    str(port),
+                    "--token",
+                    "secret",
+                    "--allow-legacy-token",
+                ]
+            )
+            with mock.patch("wmr_bridge.ws.connect", side_effect=connect_to_local):
+                with redirect_stdout(io.StringIO()):
+                    code = await _pair_window(args_allow)
+            self.assertEqual(code, 0)
+            self.assertEqual(received[0], {"type": "auth", "token": "secret"})
+
+            # Loopback host allows legacy token without the flag.
+            received.clear()
+            args_local = _build_parser().parse_args(
+                ["pair", "--host", "127.0.0.1", "--port", str(port), "--token", "secret"]
+            )
+            with redirect_stdout(io.StringIO()):
+                code = await _pair_window(args_local)
+            self.assertEqual(code, 0)
+            self.assertEqual(received[0], {"type": "auth", "token": "secret"})
+        finally:
+            server.close()
+            await server.wait_closed()
+
 
 class WifiStartupTests(unittest.TestCase):
     def test_prefer_5ghz_is_a_one_shot_action(self) -> None:

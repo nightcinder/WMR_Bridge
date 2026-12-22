@@ -72,6 +72,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hello["recordSize"], 56)
         self.assertEqual(hello["handFilter"], ["LEFT", "RIGHT"])
         self.assertFalse(hello["authRequired"])
+        self.assertNotIn("authMode", hello)
+        self.assertNotIn("authNonce", hello)
 
     async def test_raw_stream_reassembles(self) -> None:
         client, _ = await self.connect()
@@ -701,6 +703,492 @@ class UplinkPayloadTests(unittest.TestCase):
         asyncio.run(refresh_twice())
         self.assertEqual(len(calls), 1)
         self.assertEqual(bridge.uplink, UPLINK_INFO)
+
+
+VECTOR_TOKEN = "k3J9-test-token-not-a-secret"
+VECTOR_BRIDGE_ID = "wmr-pi-0123456789"
+VECTOR_SERVER_NONCE = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+VECTOR_CLIENT_NONCE = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+VECTOR_CLIENT_PROOF = "08de35acbd4fa76c6159c216a9e8914739e3d909f82a77995602545361ae4b31"
+VECTOR_SERVER_PROOF = "08bbf78ffef7f77fb2e7ac1d86cf35db0d473f77644c5b3f7f24dce637d0a90f"
+
+
+def _is_lower_hex_64(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
+def _client_proof(token: str, bridge_id: str, server_nonce: str, client_nonce: str) -> str:
+    import hashlib
+    import hmac
+
+    msg = f"WMR-AUTH-V1 client\n{bridge_id}\n{server_nonce}\n{client_nonce}".encode("utf-8")
+    return hmac.new(token.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def _server_proof(token: str, bridge_id: str, server_nonce: str, client_nonce: str) -> str:
+    import hashlib
+    import hmac
+
+    msg = f"WMR-AUTH-V1 server\n{bridge_id}\n{client_nonce}\n{server_nonce}".encode("utf-8")
+    return hmac.new(token.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+class _FakePeerSocket:
+    """In-memory WebSocket double with a configurable peer address."""
+
+    def __init__(self, peer: object, incoming: list[tuple[int, bytes]]) -> None:
+        self.peer = peer
+        self.closed = False
+        self.sent_json: list[dict] = []
+        self.close_calls: list[tuple[int, str]] = []
+        self._incoming = list(incoming)
+
+    async def send_json(self, value: dict) -> None:
+        self.sent_json.append(value)
+
+    async def send_binary(self, _payload: bytes) -> None:
+        pass
+
+    async def recv(self) -> tuple[int, bytes]:
+        if not self._incoming:
+            raise wsmod.WebSocketClosed(wsmod.CLOSE_GOING_AWAY, "eof")
+        return self._incoming.pop(0)
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed = True
+        self.close_calls.append((code, reason))
+
+
+class ChallengeAuthBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def _start(self, **kwargs) -> tuple[Bridge, BridgeServer]:
+        kwargs.setdefault("token", VECTOR_TOKEN)
+        kwargs.setdefault("bridge_id", VECTOR_BRIDGE_ID)
+        bridge = Bridge(**kwargs)
+        server = BridgeServer(bridge, host="127.0.0.1", port=0)
+        await server.start()
+        self.addAsyncCleanup(server.close)
+        return bridge, server
+
+    async def _connect(self, server: BridgeServer) -> tuple[wsmod.WebSocket, dict]:
+        client = await wsmod.connect("127.0.0.1", server.port, "/wmr", timeout=5)
+        self.addAsyncCleanup(client.close)
+        hello = await asyncio.wait_for(client.recv_json(), 2)
+        return client, hello
+
+    async def _expect_auth_failed(self, client: wsmod.WebSocket) -> None:
+        reply = await asyncio.wait_for(client.recv_json(), 2)
+        self.assertEqual(reply, {"type": "error", "code": "auth_failed"})
+        with self.assertRaises(wsmod.WebSocketClosed) as closed:
+            await asyncio.wait_for(client.recv(), 2)
+        self.assertEqual(closed.exception.code, 4401)
+
+    async def test_shared_vector_end_to_end(self) -> None:
+        from unittest import mock
+
+        _bridge, server = await self._start()
+        with mock.patch("wmr_bridge.bridge.secrets.token_hex", return_value=VECTOR_SERVER_NONCE):
+            client, hello = await self._connect(server)
+        self.assertEqual(hello["protocol"], 1)
+        self.assertEqual(hello["authMode"], "challenge")
+        self.assertEqual(hello["authNonce"], VECTOR_SERVER_NONCE)
+        await client.send_json(
+            {
+                "type": "auth",
+                "version": 2,
+                "bridge_id": VECTOR_BRIDGE_ID,
+                "clientNonce": VECTOR_CLIENT_NONCE,
+                "proof": VECTOR_CLIENT_PROOF,
+            }
+        )
+        reply = await asyncio.wait_for(client.recv_json(), 2)
+        self.assertEqual(
+            reply,
+            {
+                "type": "auth_ok",
+                "version": 2,
+                "proof": VECTOR_SERVER_PROOF,
+            },
+        )
+        await client.send_json({"type": "ping", "id": 1})
+        pong = await asyncio.wait_for(client.recv_json(), 2)
+        self.assertEqual(pong["type"], "pong")
+
+    async def test_two_connections_get_different_nonces_and_later_hello_has_no_nonce(
+        self,
+    ) -> None:
+        _bridge, server = await self._start()
+        c1, h1 = await self._connect(server)
+        c2, h2 = await self._connect(server)
+        self.assertEqual(h1["protocol"], 1)
+        self.assertEqual(h1["authMode"], "challenge")
+        self.assertEqual(h2["authMode"], "challenge")
+        self.assertTrue(_is_lower_hex_64(h1.get("authNonce")))
+        self.assertTrue(_is_lower_hex_64(h2.get("authNonce")))
+        self.assertNotEqual(h1["authNonce"], h2["authNonce"])
+
+        proof = _client_proof(
+            VECTOR_TOKEN, VECTOR_BRIDGE_ID, h1["authNonce"], VECTOR_CLIENT_NONCE
+        )
+        await c1.send_json(
+            {
+                "type": "auth",
+                "version": 2,
+                "bridge_id": VECTOR_BRIDGE_ID,
+                "clientNonce": VECTOR_CLIENT_NONCE,
+                "proof": proof,
+            }
+        )
+        reply = await asyncio.wait_for(c1.recv_json(), 2)
+        self.assertEqual(reply["type"], "auth_ok")
+        self.assertEqual(
+            reply["proof"],
+            _server_proof(
+                VECTOR_TOKEN, VECTOR_BRIDGE_ID, h1["authNonce"], VECTOR_CLIENT_NONCE
+            ),
+        )
+        await c1.send_json({"type": "hello"})
+        later_hello = await asyncio.wait_for(c1.recv_json(), 2)
+        self.assertEqual(later_hello["protocol"], 1)
+        self.assertEqual(later_hello["authMode"], "challenge")
+        self.assertNotIn("authNonce", later_hello)
+
+    async def test_tokenless_bridge_never_sends_auth_mode_or_nonce(self) -> None:
+        bridge = Bridge(token=None, bridge_id=VECTOR_BRIDGE_ID)
+        server = BridgeServer(bridge, host="127.0.0.1", port=0)
+        await server.start()
+        self.addAsyncCleanup(server.close)
+        client, hello = await self._connect(server)
+        self.assertFalse(hello["authRequired"])
+        self.assertNotIn("authMode", hello)
+        self.assertNotIn("authNonce", hello)
+        await client.send_json({"type": "hello"})
+        later = await asyncio.wait_for(client.recv_json(), 2)
+        self.assertNotIn("authMode", later)
+        self.assertNotIn("authNonce", later)
+
+    async def test_proof_replayed_on_second_connection_fails(self) -> None:
+        _bridge, server = await self._start()
+        c1, h1 = await self._connect(server)
+        auth_msg = {
+            "type": "auth",
+            "version": 2,
+            "bridge_id": VECTOR_BRIDGE_ID,
+            "clientNonce": VECTOR_CLIENT_NONCE,
+            "proof": _client_proof(
+                VECTOR_TOKEN, VECTOR_BRIDGE_ID, h1["authNonce"], VECTOR_CLIENT_NONCE
+            ),
+        }
+        await c1.send_json(auth_msg)
+        self.assertEqual((await asyncio.wait_for(c1.recv_json(), 2))["type"], "auth_ok")
+
+        c2, _h2 = await self._connect(server)
+        await c2.send_json(auth_msg)
+        await self._expect_auth_failed(c2)
+
+    async def test_server_proof_reflected_as_client_proof_fails(self) -> None:
+        _bridge, server = await self._start()
+        client, hello = await self._connect(server)
+        reflected = _server_proof(
+            VECTOR_TOKEN, VECTOR_BRIDGE_ID, hello["authNonce"], VECTOR_CLIENT_NONCE
+        )
+        await client.send_json(
+            {
+                "type": "auth",
+                "version": 2,
+                "bridge_id": VECTOR_BRIDGE_ID,
+                "clientNonce": VECTOR_CLIENT_NONCE,
+                "proof": reflected,
+            }
+        )
+        await self._expect_auth_failed(client)
+
+    async def test_proof_for_another_bridge_id_fails(self) -> None:
+        _bridge, server = await self._start()
+        other_id = "wmr-pi-other99999"
+        for sent_bridge_id in (other_id, VECTOR_BRIDGE_ID):
+            client, hello = await self._connect(server)
+            proof = _client_proof(
+                VECTOR_TOKEN, other_id, hello["authNonce"], VECTOR_CLIENT_NONCE
+            )
+            await client.send_json(
+                {
+                    "type": "auth",
+                    "version": 2,
+                    "bridge_id": sent_bridge_id,
+                    "clientNonce": VECTOR_CLIENT_NONCE,
+                    "proof": proof,
+                }
+            )
+            await self._expect_auth_failed(client)
+
+    async def test_malformed_and_mixed_auth_messages_fail_with_4401(self) -> None:
+        _bridge, server = await self._start(auth_max_failures=100)
+        cases = [
+            {"type": "auth", "version": 1, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 3, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": "2", "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2.0, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": True, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2, "clientNonce": VECTOR_CLIENT_NONCE, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE},
+            {"type": "auth", "version": 2, "bridge_id": 123, "clientNonce": VECTOR_CLIENT_NONCE, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE.upper(), "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": "a" * 63, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": "é" * 64, "proof": VECTOR_CLIENT_PROOF},
+            {"type": "auth", "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": "g" * 64},
+            {"type": "auth", "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": "é" * 64},
+            # Mixed token + version 2 fields must be judged as v2 only.
+            {"type": "auth", "token": VECTOR_TOKEN, "version": 2, "bridge_id": VECTOR_BRIDGE_ID, "clientNonce": VECTOR_CLIENT_NONCE, "proof": "0" * 64},
+            {"type": "auth", "token": VECTOR_TOKEN, "version": 2},
+            {"type": "auth", "token": VECTOR_TOKEN, "proof": "0" * 64},
+            {"type": "auth", "token": VECTOR_TOKEN, "version": 1},
+            {"type": "auth", "token": 12345},
+            {"type": "auth"},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                client, _hello = await self._connect(server)
+                await client.send_json(payload)
+                await self._expect_auth_failed(client)
+
+        # Binary frame and invalid JSON before auth also fail cleanly with 4401.
+        client, _ = await self._connect(server)
+        await client.send_binary(b"\x00\x01")
+        await self._expect_auth_failed(client)
+
+        client, _ = await self._connect(server)
+        await client.send_text("{not json")
+        await self._expect_auth_failed(client)
+
+        # Valid v2 fields with a bogus legacy token still succeed as v2 only.
+        client, hello = await self._connect(server)
+        await client.send_json(
+            {
+                "type": "auth",
+                "token": "wrong-ignored-token",
+                "version": 2,
+                "bridge_id": VECTOR_BRIDGE_ID,
+                "clientNonce": VECTOR_CLIENT_NONCE,
+                "proof": _client_proof(
+                    VECTOR_TOKEN, VECTOR_BRIDGE_ID, hello["authNonce"], VECTOR_CLIENT_NONCE
+                ),
+            }
+        )
+        reply = await asyncio.wait_for(client.recv_json(), 2)
+        self.assertEqual(reply["type"], "auth_ok")
+        self.assertEqual(reply["version"], 2)
+
+    async def test_legacy_token_auth_still_works(self) -> None:
+        _bridge, server = await self._start()
+        client, hello = await self._connect(server)
+        self.assertEqual(hello["authMode"], "challenge")
+        await client.send_json({"type": "auth", "token": VECTOR_TOKEN})
+        reply = await asyncio.wait_for(client.recv_json(), 2)
+        self.assertEqual(reply, {"type": "auth_ok"})
+
+    async def test_rate_limit_blocks_after_ten_failures_and_unblocks_after_window(
+        self,
+    ) -> None:
+        now = [100.0]
+        _bridge, server = await self._start(auth_clock=lambda: now[0])
+
+        # Mix 5 legacy failures and 5 v2 failures from the same source address.
+        for i in range(5):
+            c, _ = await self._connect(server)
+            await c.send_json({"type": "auth", "token": f"wrong-{i}"})
+            await self._expect_auth_failed(c)
+        for _ in range(5):
+            c, _ = await self._connect(server)
+            await c.send_json(
+                {
+                    "type": "auth",
+                    "version": 2,
+                    "bridge_id": VECTOR_BRIDGE_ID,
+                    "clientNonce": VECTOR_CLIENT_NONCE,
+                    "proof": "0" * 64,
+                }
+            )
+            await self._expect_auth_failed(c)
+
+        # Still within 60 s: a valid v2 proof is refused without extending window.
+        now[0] = 130.0
+        c, hello = await self._connect(server)
+        await c.send_json(
+            {
+                "type": "auth",
+                "version": 2,
+                "bridge_id": VECTOR_BRIDGE_ID,
+                "clientNonce": VECTOR_CLIENT_NONCE,
+                "proof": _client_proof(
+                    VECTOR_TOKEN, VECTOR_BRIDGE_ID, hello["authNonce"], VECTOR_CLIENT_NONCE
+                ),
+            }
+        )
+        await self._expect_auth_failed(c)
+
+        # At t=159.0 (still < 60 s after 100.0), valid legacy token is still refused.
+        now[0] = 159.0
+        c, _ = await self._connect(server)
+        await c.send_json({"type": "auth", "token": VECTOR_TOKEN})
+        await self._expect_auth_failed(c)
+
+        # At t=160.0 (60 s after the original failures; refused attempts did not
+        # extend the window), a valid v2 proof succeeds.
+        now[0] = 160.0
+        c, hello = await self._connect(server)
+        await c.send_json(
+            {
+                "type": "auth",
+                "version": 2,
+                "bridge_id": VECTOR_BRIDGE_ID,
+                "clientNonce": VECTOR_CLIENT_NONCE,
+                "proof": _client_proof(
+                    VECTOR_TOKEN, VECTOR_BRIDGE_ID, hello["authNonce"], VECTOR_CLIENT_NONCE
+                ),
+            }
+        )
+        reply = await asyncio.wait_for(c.recv_json(), 2)
+        self.assertEqual(reply["type"], "auth_ok")
+        self.assertEqual(reply["version"], 2)
+
+    async def test_rate_limit_success_clears_count(self) -> None:
+        now = [10.0]
+        _bridge, server = await self._start(auth_clock=lambda: now[0])
+
+        for _ in range(9):
+            c, _ = await self._connect(server)
+            await c.send_json({"type": "auth", "token": "bad"})
+            await self._expect_auth_failed(c)
+
+        # A valid attempt clears the failure count.
+        c, hello = await self._connect(server)
+        await c.send_json(
+            {
+                "type": "auth",
+                "version": 2,
+                "bridge_id": VECTOR_BRIDGE_ID,
+                "clientNonce": VECTOR_CLIENT_NONCE,
+                "proof": _client_proof(
+                    VECTOR_TOKEN, VECTOR_BRIDGE_ID, hello["authNonce"], VECTOR_CLIENT_NONCE
+                ),
+            }
+        )
+        self.assertEqual((await asyncio.wait_for(c.recv_json(), 2))["type"], "auth_ok")
+
+        # 9 more failures still allow a 10th valid attempt.
+        for _ in range(9):
+            c, _ = await self._connect(server)
+            await c.send_json({"type": "auth", "token": "bad"})
+            await self._expect_auth_failed(c)
+
+        c, _ = await self._connect(server)
+        await c.send_json({"type": "auth", "token": VECTOR_TOKEN})
+        self.assertEqual((await asyncio.wait_for(c.recv_json(), 2))["type"], "auth_ok")
+
+    async def test_timeout_with_no_message_does_not_count_against_limit(self) -> None:
+        now = [10.0]
+        _bridge, server = await self._start(
+            auth_timeout_s=0.05, auth_clock=lambda: now[0]
+        )
+        for _ in range(9):
+            c, _ = await self._connect(server)
+            await c.send_json({"type": "auth", "token": "bad"})
+            await self._expect_auth_failed(c)
+
+        # Two silent timeouts must not push the count to 10.
+        for _ in range(2):
+            c, _ = await self._connect(server)
+            with self.assertRaises(wsmod.WebSocketClosed) as closed:
+                await asyncio.wait_for(c.recv(), 2)
+            self.assertEqual(closed.exception.code, 4401)
+
+        c, _ = await self._connect(server)
+        await c.send_json({"type": "auth", "token": VECTOR_TOKEN})
+        self.assertEqual((await asyncio.wait_for(c.recv_json(), 2))["type"], "auth_ok")
+
+    async def test_rate_limit_keys_by_address_maps_ipv4_mapped_ipv6_and_isolates_peers(
+        self,
+    ) -> None:
+        now = [50.0]
+        bridge = Bridge(
+            token=VECTOR_TOKEN,
+            bridge_id=VECTOR_BRIDGE_ID,
+            ping_interval_s=0,
+            auth_clock=lambda: now[0],
+        )
+
+        # 10 failures from 192.0.2.10 across different ephemeral ports.
+        for port in range(40000, 40010):
+            sock = _FakePeerSocket(
+                ("192.0.2.10", port),
+                [(wsmod.OP_TEXT, json.dumps({"type": "auth", "token": "bad"}).encode())],
+            )
+            await bridge.run_client(sock)  # type: ignore[arg-type]
+            self.assertEqual(sock.sent_json[-1], {"type": "error", "code": "auth_failed"})
+            self.assertEqual(sock.close_calls[0][0], 4401)
+
+        # IPv4-mapped IPv6 for the same address is blocked even with the valid token.
+        mapped = _FakePeerSocket(
+            ("::ffff:192.0.2.10", 51234, 0, 0),
+            [(wsmod.OP_TEXT, json.dumps({"type": "auth", "token": VECTOR_TOKEN}).encode())],
+        )
+        await bridge.run_client(mapped)  # type: ignore[arg-type]
+        self.assertEqual(mapped.sent_json[-1], {"type": "error", "code": "auth_failed"})
+        self.assertEqual(mapped.close_calls[0][0], 4401)
+
+        # Another source address is unaffected.
+        other = _FakePeerSocket(
+            ("192.0.2.11", 51235),
+            [(wsmod.OP_TEXT, json.dumps({"type": "auth", "token": VECTOR_TOKEN}).encode())],
+        )
+        await bridge.run_client(other)  # type: ignore[arg-type]
+        self.assertEqual(other.sent_json[-1], {"type": "auth_ok"})
+
+    async def test_rate_limit_table_is_bounded(self) -> None:
+        now = [0.0]
+        bridge = Bridge(
+            token=VECTOR_TOKEN,
+            bridge_id=VECTOR_BRIDGE_ID,
+            ping_interval_s=0,
+            auth_max_tracked_sources=4,
+            auth_clock=lambda: now[0],
+        )
+        for idx in range(10):
+            sock = _FakePeerSocket(
+                (f"192.0.2.{idx + 1}", 50000 + idx),
+                [(wsmod.OP_TEXT, json.dumps({"type": "auth", "token": "bad"}).encode())],
+            )
+            await bridge.run_client(sock)  # type: ignore[arg-type]
+            self.assertLessEqual(len(bridge._auth_limiter._failures), 4)
+
+    def test_loopback_host_rules(self) -> None:
+        from wmr_bridge.bridge import is_loopback_host
+
+        for host in (
+            "127.0.0.1",
+            "127.0.1.1",
+            "127.255.255.254",
+            "::1",
+            "[::1]",
+            "::ffff:127.0.0.1",
+            "localhost",
+            "LOCALHOST",
+        ):
+            self.assertTrue(is_loopback_host(host), msg=host)
+        for host in (
+            "0.0.0.0",
+            "::",
+            "192.0.2.10",
+            "wmr-pi.local",
+            "localhost.example",
+            "",
+        ):
+            self.assertFalse(is_loopback_host(host), msg=host)
 
 
 if __name__ == "__main__":

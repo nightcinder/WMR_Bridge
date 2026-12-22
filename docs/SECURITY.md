@@ -29,10 +29,10 @@ build do not prove radio behavior.
 | T2 | Unbonded central in range | Connects, reads FF11, subscribes, blocks the phone | Every FF10 data characteristic and its CCC requires an encrypted link with a 16-byte key. The bridge requests security on connect and disconnects a central that is not bonded within 30 s | A central can still connect, pair (Just Works) and become the bonded phone if it is first in range during a pairing window |
 | T3 | Active MITM during pairing | Relays the LESC exchange | LESC resists passive key recovery, but the bridge has no display/keypad, so pairing is Just Works and is not MITM-protected | A determined relay during the first pairing can impersonate the bridge. Pair in a private place. Check the phone's "paired device" entry afterwards |
 | T4 | Any BLE device | Spoofs a controller name during discovery | Unchanged from 0.2: a name is not authentication. Discovery is bounded, and stored addresses are never replaced automatically | A spoofed controller can claim a hand while that hand has no stored address |
-| T5 | On-path attacker on the Wi-Fi LAN | Sniffs the Pi WebSocket | Bearer token + loopback default + origin rejection. TLS is terminated externally (below) | Plaintext `ws://` on a hostile LAN is readable. The token is replayable by anyone who sees it |
+| T5 | On-path attacker on the Wi-Fi LAN | Sniffs the Pi WebSocket | Challenge-response auth keeps the token off the wire on the Pi (legacy token still accepted) + loopback default + origin rejection. TLS is terminated externally (below) | Plaintext `ws://` on a hostile LAN is readable. Legacy clients that still send the bearer token expose a replayable credential |
 | T6 | Someone with the phone | Installs a malicious app | Android's own app sandbox and the OS pairing UI | A paired app can read the stream. The bridge has no per-app authorization |
 | T7 | Physical access to the ESP32 | Reads flash, replaces firmware | None yet: flash encryption and secure boot are off (plan below) | Full key and firmware compromise. Treat a stolen board as burned |
-| T8 | Random internet host | Reaches the Pi daemon | Loopback default, token required off-loopback, browser origins rejected, 5 s handshake bound; UDP discovery replies are rate-limited per source | Never port-forward 8765. The WebSocket daemon has no rate limiting |
+| T8 | Random internet host | Reaches the Pi daemon | Loopback default, token required off-loopback, browser origins rejected, 5 s handshake bound; per-source auth attempt limit (10 failures in 60 s); UDP discovery replies are rate-limited per source | Never port-forward 8765. Stream traffic has no rate limit beyond auth |
 
 ## BLE side (phone)
 
@@ -130,22 +130,28 @@ mechanical safeguards were added in #47:
   devices paired there and assigns LEFT/RIGHT by HID name, which is not
   authentication.
 
-## Pi challenge-response authentication (specified, not implemented)
+## Pi challenge-response authentication
 
-Status: specified for decision (g) of the 2026-11-13 review; no Pi or app code
-does this yet. The wire exchange and exact HMAC inputs are in
+Status: implemented on the Pi daemon and local Pi clients (`wmr-bridge pair`,
+`pi/tools/wifi_probe.py`), **host-tested only** (no Pi hardware or phone run).
+The companion app side ships in `wmr-companion` separately. The wire exchange
+and exact HMAC inputs are in
 [PROTOCOL.md](PROTOCOL.md#p6-pi-challenge-response-authentication-summary);
 this section records what the change protects and what it does not.
 
-Today the Pi's shared token is a bearer secret. A client sends it in the
+Previously the Pi's shared token was sent only as a bearer secret in the
 WebSocket `auth` message (plaintext unless TLS terminates the socket), and the
-daemon serves it in the BLE FF13 session document. An on-path observer on the
-LAN therefore reads a replayable credential (T5). Challenge-response keeps the
-token as the shared secret but never puts it on the wire:
+daemon still serves it in the encrypted BLE FF13 session document. An on-path
+observer on the LAN could therefore read a replayable credential (T5).
+Challenge-response keeps the token as the shared secret and never puts it on
+the WebSocket wire:
 
-- The bridge sends a fresh 32-byte `authNonce` in `hello`. The client sends a
-  second 32-byte nonce and an HMAC-SHA256 proof keyed by the token over a
-  transcript containing both nonces and `bridge_id`.
+- The bridge sends `"authMode":"challenge"` and a fresh 32-byte `authNonce`
+  (64 lowercase hex characters from `secrets`) in the first `hello` on each
+  connection when a token is configured. Later replies to `{"type":"hello"}`
+  keep `authMode` and never carry a nonce. The client sends a second 32-byte
+  nonce and an HMAC-SHA256 proof keyed by the token over a transcript
+  containing both nonces and `bridge_id`.
 - The bridge verifies the proof in constant time and answers with its own
   domain-separated HMAC over the same transcript. The client verifies that
   before it treats the bridge as authentic.
@@ -155,11 +161,22 @@ token as the shared secret but never puts it on the wire:
   reflected as the other side's answer because the direction labels and nonce
   order differ.
 - `bridge_id` is in the transcript, so a proof made for one bridge is not valid
-  at another. The client's existing check that `hello.bridge_id` matches the
-  discovered identity binds the exchange to the intended device.
-- Failed proofs are compared in constant time, answer `auth_failed`, close with
-  `4401`, and must count against a per-source attempt limit. The WebSocket
-  daemon has no rate limiting today; the implementation adds the auth limit.
+  at another. The companion app's check that `hello.bridge_id` matches the
+  discovered identity binds the exchange to the intended device. The Pi CLI
+  tools do not make this check: `wmr-bridge pair` has no expected id, and
+  `wifi_probe.py --discover` does not compare its discovery reply with
+  `hello.bridge_id`. They only prove that the bridge holds the same token.
+- Failed proofs and failed legacy token attempts are compared in constant time,
+  answer `auth_failed`, close with `4401`, and count against a per-source
+  attempt limit (10 failed attempts in 60 s per source IP address without port;
+  IPv4-mapped IPv6 addresses map to their IPv4 address; bounded tracked-source
+  table). Further attempts from a blocked address get `auth_failed` and `4401`
+  without checking the credential and without extending the window; a timeout
+  with no message does not count, and a successful authentication clears the
+  count. There is no loopback exemption. When clients connect through a TLS
+  proxy on the Pi (`stunnel` or `nginx` forwarding over loopback), every
+  proxied client arrives from the same loopback source address and therefore
+  shares one attempt limit.
 
 What it does not do:
 
@@ -174,25 +191,26 @@ What it does not do:
 - Downgrade: `hello.authMode` is unauthenticated (it arrives before the client
   can verify the bridge) and the legacy token message stays accepted, so an
   on-path attacker can present `"authMode":"token"` or omit the field and
-  receive the bearer token, which is then replayable. A companion that supports
-  challenge-response must never send the legacy token message over a plaintext
-  non-loopback link unless the user explicitly consents to the downgrade; its
-  proof, not the announcement, is what authenticates the bridge.
+  receive the bearer token, which is then replayable. A client that supports
+  challenge-response (`wmr-bridge pair`, `pi/tools/wifi_probe.py`, and the
+  companion app once updated) sends the legacy token message only to a loopback
+  host (`127.0.0.0/8`, `::1`, or `localhost`) unless the user explicitly
+  consents to the downgrade (`--allow-legacy-token` in this repo's CLI tools);
+  the server proof, not the announcement, is what authenticates the bridge.
 - HMAC makes one captured exchange offline-checkable, so a weak token can be
   guessed offline. Keep the generated 24-byte random token rather than a
   passphrase.
 - A compromised phone or Pi still holds the token and can authenticate. This
   adds no per-user identity or revocation beyond rotating the token.
 
-Rollout: the UDP discovery reply already reports `"authMode":"token"`. `hello`
-gains `authMode` with the implementation; a bridge that omits it, or sends
-`"token"`, uses the current message and a companion keeps its current
-behaviour. A bridge that reports `"challenge"` accepts the new exchange and
-still accepts the token message until a later revision removes it, so older
-companions are unaffected. The Pi and app changes are held out of the rc.2
-cuts; this page and PROTOCOL.md specify only. Until the token message is
-removed, the client-side downgrade rule above is the control that keeps the
-token off the wire on a hostile link.
+Rollout: the UDP discovery reply still reports `"authMode":"token"`. The Pi
+daemon now sends `"authMode":"challenge"` and `"authNonce"` in `hello` when a
+token is configured (host-tested only), accepts version 2 challenge proofs, and
+still accepts the legacy token message until a later revision removes it so
+older companions keep working. The companion app side ships in `wmr-companion`
+separately. Until the legacy token message is removed, the client-side
+downgrade rule above is the control that keeps the token off the wire on a
+hostile link.
 
 ## Local / physical
 
