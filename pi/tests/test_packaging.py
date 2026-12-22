@@ -707,6 +707,62 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(child.returncode, 143, msg=stdout + stderr)
             self.assertIn("start wmr-bridge.service", calls)
 
+    def test_bt_recover_cleanup_starts_daemon_when_clock_ticks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            date_state = root / "date.epoch"
+            systemctl_log = root / "systemctl.log"
+            timeout_log = root / "timeout.log"
+            real_timeout = shutil.which("timeout")
+            self.assertIsNotNone(real_timeout, msg="timeout(1) is required")
+            _write_stub(
+                bin_dir,
+                "date",
+                (
+                    f'n=$(cat "{date_state}" 2>/dev/null || echo 1000)\n'
+                    f'echo $((n + 1)) > "{date_state}"\n'
+                    'echo "$n"\n'
+                ),
+            )
+            _write_stub(
+                bin_dir,
+                "timeout",
+                f'echo "$*" >> "{timeout_log}"\nexec "{real_timeout}" "$@"\n',
+            )
+            for name in ("rfkill", "btmgmt", "bluetoothctl"):
+                _write_stub(bin_dir, name, "exit 0")
+            _write_stub(
+                bin_dir,
+                "systemctl",
+                f'echo "$*" >> "{systemctl_log}"\nexit 0\n',
+            )
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+                "BT_RECOVER_STEP_TIMEOUT_S": "1",
+                "BT_RECOVER_DEADLINE_S": "2",
+                "BT_RECOVER_SYSFS_DIR": str(root / "no-sysfs"),
+            }
+            env.pop("BASH_ENV", None)
+            proc = subprocess.run(
+                ["bash", str(BT_RECOVER_HELPER_FILE)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            calls = systemctl_log.read_text(encoding="utf-8").splitlines()
+            timeout_calls = timeout_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(proc.returncode, 3, msg=proc.stdout + proc.stderr)
+            self.assertIn("start wmr-bridge.service", calls, msg=proc.stdout + proc.stderr)
+            self.assertIn(
+                "1 systemctl start wmr-bridge.service",
+                timeout_calls,
+                msg=proc.stdout + proc.stderr,
+            )
+
     def test_upgrade_install_does_not_repeat_the_wifi_staging(self) -> None:
         installer = INSTALL_SH.read_text(encoding="utf-8")
         self.assertIn("FRESH_INSTALL=1", installer)

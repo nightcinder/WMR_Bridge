@@ -98,11 +98,15 @@ sleep_pid=""
 on_exit() {
     status=$?
     trap - EXIT INT TERM HUP
-    if [ -n "$sleep_pid" ]; then
-        kill "$sleep_pid" 2>/dev/null
-        wait "$sleep_pid" 2>/dev/null
-        sleep_pid=""
-    fi
+    # Stop the down-window sleep. $! is empty until after the fork returns,
+    # so a signal in that gap leaves sleep_pid empty; the job table already
+    # holds the PID. KILL, not TERM: until it execs, the child still has this
+    # shell's TERM trap, which would swallow the signal.
+    for pid in $(jobs -p); do
+        kill -KILL "$pid" 2>/dev/null
+    done
+    wait 2>/dev/null
+    sleep_pid=""
     if ip link set "$INTERFACE" up; then
         echo "wlan-cycle: restored: $INTERFACE"
     else
