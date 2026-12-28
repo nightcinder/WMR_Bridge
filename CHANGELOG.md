@@ -37,6 +37,18 @@ This file records what each release contains; hardware evidence stays in
   TCP remain stable. Missing sysfs adapters still fall back to TCP-only. Pass
   `--ble-allow-serial` to explicitly enable BLE data streaming on a
   serial/UART adapter (with Option C load cuts auto-enabled).
+- **FF13 cursor resets when the BLE connection ends.** `reset_connection()` now
+  clears the stored `_ff13_cursor` beside the ATT MTU reset on a BlueZ central
+  disconnect, backend stop and peripheral close, so the next connection starts
+  at the session header instead of resuming a stale calibration window.
+  Host-tested only (no Pi hardware run).
+- **Stale HID hands are released without a new controller report.** A sample
+  arms a timer for the earliest connected hand; when a hand sends nothing for
+  `HID_STALE_S`, its held inputs are cleared and a neutral report is emitted
+  if no hand remains connected, or the active hand is flushed and the timer is
+  re-armed for the remaining hand. The timer is cancelled on `stop_notify`,
+  controller disconnect and when all hands expire. Host-tested only (no Pi
+  hardware run).
 
 ## 0.3.28 — 2026-11-26
 

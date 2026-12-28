@@ -41,8 +41,8 @@
  *
  * Pure C, no BTstack dependency, host-tested. Specified in docs/PROTOCOL.md ("Controller
  * config block, FF13", implemented in firmware, read run on hardware: user-reported).
- * Wired into the firmware: block-read commands and report routing in wmr_controller.c,
- * the manager in wmr_cfgmgr.c, the FF13 characteristic in wmr_transport.c and
+ * Wired into the firmware: report routing in wmr_controller.c; the manager and
+ * block-read commands in wmr_cfgmgr.c; the FF13 characteristic in wmr_transport.c and
  * wmr_bridge.gatt. Items still marked unverified in docs/PROTOCOL.md remain open; the
  * command layout comes from Monado.
  */
