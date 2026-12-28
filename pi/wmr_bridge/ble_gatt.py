@@ -469,6 +469,7 @@ class GattApplication:
         self._emitter: Callable[[str, bytes], None] = lambda _uuid, _value: None
         self._batch: list[bytes] = []
         self._batch_timer: asyncio.TimerHandle | None = None
+        self._hid_stale_timer: asyncio.TimerHandle | None = None
         self._last_batch = float("-inf")
         self._batch_interval = 1.0 / self.batch_hz
         self._ff14_next_hand_time: list[float] = [float("-inf"), float("-inf")]
@@ -663,6 +664,12 @@ class GattApplication:
 
         self._mtu = DEFAULT_MTU
         self._mtu_drop_warned.clear()
+
+    def reset_connection(self) -> None:
+        """Reset per-connection state at a BLE central disconnect or shutdown."""
+
+        self.reset_mtu()
+        self._ff13_cursor = None
 
     def _warn_undersized_mtu(self, uuid: str, required_limit: int) -> None:
         key = (uuid, self._mtu)
@@ -959,6 +966,8 @@ class GattApplication:
                 self._hid_hands[hand] = HandInput()
                 self._hid_last_sample[hand] = float("-inf")
                 changed = True
+        if not self._hid_hand_connected():
+            self._cancel_hid_stale_timer()
         if changed and not self._hid_hand_connected():
             self._emit_hid_neutral()
 
@@ -974,6 +983,39 @@ class GattApplication:
             expired = True
         return expired
 
+    def _cancel_hid_stale_timer(self) -> None:
+        if self._hid_stale_timer is not None:
+            self._hid_stale_timer.cancel()
+            self._hid_stale_timer = None
+
+    def _schedule_hid_stale_timer(self) -> None:
+        self._cancel_hid_stale_timer()
+        if not self._hid_hand_connected():
+            return
+        oldest = min(
+            self._hid_last_sample[hand]
+            for hand, state in enumerate(self._hid_hands)
+            if state.connected
+        )
+        delay = max(0.001, HID_STALE_S - (self._clock() - oldest))
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._hid_stale_timer = loop.call_later(delay, self._flush_hid_stale_timer)
+
+    def _flush_hid_stale_timer(self) -> None:
+        self._hid_stale_timer = None
+        now = self._clock()
+        expired = self._expire_hid_hands(now)
+        if expired:
+            if not self._hid_hand_connected():
+                self._emit_hid_neutral()
+            else:
+                self._flush_hid(now)
+        if self._hid_hand_connected():
+            self._schedule_hid_stale_timer()
+
     def _deliver_hid(
         self, frame: Frame, record: DecodedRecord | None
     ) -> None:
@@ -982,12 +1024,14 @@ class GattApplication:
         now = self._clock()
         if self._expire_hid_hands(now) and not self._hid_hand_connected():
             self._emit_hid_neutral()
+            self._cancel_hid_stale_timer()
         if not self.bridge.hands[frame.hand].connected:
             if self._hid_hands[frame.hand].connected:
                 self._hid_hands[frame.hand] = HandInput()
                 self._hid_last_sample[frame.hand] = float("-inf")
                 if not self._hid_hand_connected():
                     self._emit_hid_neutral()
+                    self._cancel_hid_stale_timer()
             return
         if record is None:
             record = record_from_frame(frame)
@@ -1012,6 +1056,7 @@ class GattApplication:
             -1.0 if trackpad_y < -1.0 else 1.0 if trackpad_y > 1.0 else trackpad_y,
         )
         self._hid_last_sample[frame.hand] = now
+        self._schedule_hid_stale_timer()
         self._flush_hid(now)
 
     def _flush_hid(self, now: float) -> None:
@@ -1080,6 +1125,8 @@ class GattApplication:
         self._subscribed.discard(uuid)
         if uuid == FF14_BATCHED:
             self._discard_batch()
+        if uuid == HID_REPORT:
+            self._cancel_hid_stale_timer()
 
     def _queue_batch(self, packed: bytes) -> None:
         self._batch.append(packed)
@@ -1845,7 +1892,7 @@ class DbusGattBackend:
         if self._app is None:
             return
         if not await self.has_connected_le_central():
-            self._app.reset_mtu()
+            self._app.reset_connection()
 
     async def adapter_powered(self) -> bool:
         """Read ``Adapter1.Powered``; an unreadable adapter counts as off."""
@@ -2113,7 +2160,7 @@ class DbusGattBackend:
             self._disconnect_task.cancel()
             self._disconnect_task = None
         if self._app is not None:
-            self._app.reset_mtu()
+            self._app.reset_connection()
             self._app = None
         bus = self._bus
         if bus is None:
@@ -2872,9 +2919,9 @@ class BluezGattPeripheral:
             self.app.set_emitter(lambda _uuid, _value: None)
             for uuid in list(self.app.subscribed):
                 self.app.stop_notify(uuid)
-            self.app.reset_mtu()
+            self.app.reset_connection()
         else:
             self._cancel_tasks()
-            self.app.reset_mtu()
+            self.app.reset_connection()
         self._loop = None
         await self.backend.stop()
