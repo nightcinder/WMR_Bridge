@@ -38,9 +38,11 @@
 /*
  * wmr_decoded.h - "decoded frame" record carried on characteristic FF12.
  *
- * Pure C, no BTstack dependency. This is the reference implementation of the
- * format in docs/PROTOCOL.md ("Decoded stream, FF12"). It is NOT wired into the
- * firmware yet: the spec is awaiting review.
+ * Pure C, no BTstack dependency. Reference implementation of the format in
+ * docs/PROTOCOL.md ("Decoded stream, FF12", implemented in firmware, run on
+ * hardware: user-reported). Decoded controller frames feed it through
+ * wmr_controller_driver.c, and wmr_transport.c serves FF12 and FF14
+ * notifications from it. PSVR2 and Switch decoding have not run on hardware.
  */
 
 #ifndef WMR_DECODED_H

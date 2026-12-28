@@ -50,6 +50,7 @@ from wmr_bridge.ble_gatt import (
     HID_REPORT_REFERENCE,
     HID_SERVICE_PATH,
     HID_SERVICE,
+    HID_STALE_S,
     PAIRING_AGENT_GRACE_S,
     PAIRING_REJECTED_HINT,
     RESULT_INVALID_PARAM,
@@ -1573,19 +1574,21 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         data[2] |= buttons
         return bytes(data)
 
-    def _expected_hid_report(self, data: bytes) -> bytes:
+    def _expected_hid_report(self, data: bytes, hand: int = 0) -> bytes:
         record = record_from_frame(
-            Frame(hand=0, sequence=1, data=data, rx_time_us=0)
+            Frame(hand=hand, sequence=1, data=data, rx_time_us=0)
         )
         assert record is not None
-        hand = HandInput(
+        state = HandInput(
             connected=True,
             buttons=record.buttons,
             stick=(record.stick[0] / 32767.0, record.stick[1] / 32767.0),
             trigger=record.trigger,
             trackpad=(record.trackpad[0] / 32767.0, record.trackpad[1] / 32767.0),
         )
-        return build_report(hand, HandInput())
+        if hand == 1:
+            return build_report(HandInput(), state)
+        return build_report(state, HandInput())
 
     async def test_hid_needs_a_controller_and_the_report_cccd(self) -> None:
         self.app.start_notify(HID_REPORT)
@@ -1598,6 +1601,117 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(values), 1)
         self.assertEqual(len(values[0]), REPORT_SIZE)
         self.assertEqual(values[0], self._expected_hid_report(SAMPLE_DATA))
+
+    async def test_hid_stale_timer_expires_single_hand_without_new_report(self) -> None:
+        pressed = self._sample(0x08)
+        self.bridge.set_hand_connected(0, True, "AA:BB:CC:DD:EE:FF")
+        self.app.start_notify(HID_REPORT)
+        self.clock.advance(0.02)
+        self.bridge.ingest(0, pressed)
+        self.assertEqual(self.backend.values(HID_REPORT)[-1], self._expected_hid_report(pressed))
+        handle = self.app._hid_stale_timer
+        self.assertIsNotNone(handle)
+        assert handle is not None
+        delay = handle.when() - asyncio.get_running_loop().time()
+        self.assertAlmostEqual(delay, HID_STALE_S, delta=0.05)
+
+        before = len(self.backend.values(HID_REPORT))
+        self.clock.advance(HID_STALE_S + 0.01)
+        handle.cancel()
+        self.app._hid_stale_timer = None
+        self.app._flush_hid_stale_timer()
+        self.assertFalse(self.app._hid_hands[0].connected)
+        values = self.backend.values(HID_REPORT)
+        self.assertEqual(len(values), before + 1)
+        self.assertEqual(values[-1], NEUTRAL_REPORT)
+        self.assertIsNone(self.app._hid_stale_timer)
+
+    async def test_hid_stale_timer_clears_only_expired_hand_and_rearms(self) -> None:
+        self.bridge.set_hand_connected(0, True, "AA:BB:CC:DD:EE:FF")
+        self.bridge.set_hand_connected(1, True, "AA:BB:CC:DD:EE:FE")
+        self.app.start_notify(HID_REPORT)
+        self.clock.advance(0.02)
+        self.bridge.ingest(0, self._sample(0x08))
+        self.clock.advance(0.02)
+        self.bridge.ingest(1, SAMPLE_DATA)
+        self.assertNotEqual(self.backend.values(HID_REPORT)[-1], NEUTRAL_REPORT)
+
+        self.clock.advance(0.24)
+        handle = self.app._hid_stale_timer
+        self.assertIsNotNone(handle)
+        assert handle is not None
+        handle.cancel()
+        self.app._hid_stale_timer = None
+        self.app._flush_hid_stale_timer()
+
+        self.assertFalse(self.app._hid_hands[0].connected)
+        self.assertTrue(self.app._hid_hands[1].connected)
+        self.assertEqual(
+            self.backend.values(HID_REPORT)[-1], self._expected_hid_report(SAMPLE_DATA, hand=1)
+        )
+        rearmed = self.app._hid_stale_timer
+        self.assertIsNotNone(rearmed)
+        assert rearmed is not None
+        remaining = rearmed.when() - asyncio.get_running_loop().time()
+        self.assertAlmostEqual(remaining, 0.01, delta=0.05)
+
+    async def test_hid_stale_timer_cancelled_by_stop_notify(self) -> None:
+        self.bridge.set_hand_connected(0, True, "AA:BB:CC:DD:EE:FF")
+        self.app.start_notify(HID_REPORT)
+        self.clock.advance(0.02)
+        self.bridge.ingest(0, self._sample(0x08))
+        self.assertIsNotNone(self.app._hid_stale_timer)
+
+        self.app.stop_notify(HID_REPORT)
+        self.assertIsNone(self.app._hid_stale_timer)
+
+    async def test_hid_stale_timer_cancelled_on_disconnect_and_rearmed_on_reconnect(self) -> None:
+        self.bridge.set_hand_connected(0, True, "AA:BB:CC:DD:EE:FF")
+        self.app.start_notify(HID_REPORT)
+        self.clock.advance(0.02)
+        self.bridge.ingest(0, self._sample(0x08))
+        self.assertIsNotNone(self.app._hid_stale_timer)
+
+        self.bridge.set_hand_connected(0, False)
+        self.assertIsNone(self.app._hid_stale_timer)
+        self.assertFalse(self.app._hid_hands[0].connected)
+        self.assertEqual(self.backend.values(HID_REPORT)[-1], NEUTRAL_REPORT)
+
+        self.bridge.set_hand_connected(0, True, "AA:BB:CC:DD:EE:FF")
+        self.clock.advance(0.02)
+        self.bridge.ingest(0, self._sample(0x08))
+        self.assertIsNotNone(self.app._hid_stale_timer)
+
+    def test_hid_stale_timer_without_running_loop_does_not_raise(self) -> None:
+        clock = FakeClock()
+        bridge = Bridge()
+        backend = FakeBackend()
+        app = GattApplication(
+            bridge,
+            hosts=["192.0.2.10"],
+            clock=clock,
+            serial_load_cuts=True,
+        )
+        app.set_emitter(backend.notify)
+        bridge.add_sink(app)
+        bridge.set_hand_connected(0, True, "AA:BB:CC:DD:EE:FF")
+        app.start_notify(HID_REPORT)
+        clock.advance(0.02)
+        bridge.ingest(0, self._sample(0x08))
+        self.assertIsNone(app._hid_stale_timer)
+        self.assertTrue(app._hid_hands[0].connected)
+
+        # Without a loop, the next frame still releases the stale hand first.
+        clock.advance(HID_STALE_S + 0.01)
+        bridge.ingest(0, SAMPLE_DATA)
+        self.assertEqual(backend.values(HID_REPORT)[-1], NEUTRAL_REPORT)
+        self.assertTrue(app._hid_hands[0].connected)
+
+        clock.advance(0.02)
+        bridge.ingest(0, SAMPLE_DATA)
+        self.assertEqual(
+            backend.values(HID_REPORT)[-1], self._expected_hid_report(SAMPLE_DATA)
+        )
 
     async def test_tcp_stream_keeps_hid_active_at_50_hz(self) -> None:
         pressed = self._sample(0x08)  # squeeze -> R1
@@ -2625,6 +2739,131 @@ class Hardening281AndMtuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.mtu, 185)
         await backend.stop()
         self.assertEqual(app.mtu, DEFAULT_MTU)
+
+    async def test_ff13_cursor_reset_on_zero_write_disconnect_stop_and_repeat(self) -> None:
+        from types import SimpleNamespace
+        from typing import Any
+        from wmr_bridge.ble_gatt import DEFAULT_MTU
+
+        backend = DbusGattBackend()
+        app = GattApplication(
+            self.bridge,
+            hosts=["192.0.2.10"],
+            clock=self.clock,
+            serial_load_cuts=True,
+            token="secret-token",
+        )
+        fake_sink = FakeBackend()
+        app.set_emitter(fake_sink.notify)
+        self.bridge.add_sink(app)
+        backend._app = app
+
+        def assert_session_document() -> None:
+            document = json.loads(app.read_value(FF13_CONFIG).decode("utf-8"))
+            self.assertEqual(document["type"], "wmr_ble_session")
+            self.assertEqual(document["token"], "secret-token")
+
+        assert_session_document()
+        cursor = bytes([0, 0, 0, 0, 0])
+        self.assertEqual(app.write_value(FF13_CONFIG, cursor), 0)
+        self.assertFalse(app.read_value(FF13_CONFIG).startswith(b"{"))
+        self.assertEqual(app.write_value(FF13_CONFIG, b""), 0)
+        assert_session_document()
+
+        class _FakeManager:
+            def __init__(self, objects: dict[str, Any]) -> None:
+                self._objects = objects
+
+            async def call_get_managed_objects(self) -> dict[str, Any]:
+                return self._objects
+
+        class _FakeProxy:
+            def __init__(self, objects: dict[str, Any]) -> None:
+                self._objects = objects
+
+            def get_interface(self, _name: str) -> _FakeManager:
+                return _FakeManager(self._objects)
+
+        class _FakeBus:
+            def __init__(self, objects: dict[str, Any]) -> None:
+                self._objects = objects
+
+            async def introspect(self, _service: str, _path: str) -> None:
+                return None
+
+            def get_proxy_object(self, _service: str, _path: str, _intro: Any) -> _FakeProxy:
+                return _FakeProxy(self._objects)
+
+        self.assertEqual(app.write_value(FF13_CONFIG, cursor), 0)
+        self.assertFalse(app.read_value(FF13_CONFIG).startswith(b"{"))
+        backend._bus = _FakeBus(
+            {
+                "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF": {
+                    "org.bluez.Device1": {
+                        "Connected": True,
+                        "Name": "Motion Controller - Left",
+                    }
+                },
+                "/org/bluez/hci0/dev_11_22_33_44_55_66": {
+                    "org.bluez.Device1": {
+                        "Connected": False,
+                        "Name": "Pixel 11 Pro",
+                    }
+                },
+            }
+        )
+        backend._on_dbus_message(
+            SimpleNamespace(
+                interface="org.freedesktop.DBus.Properties",
+                member="PropertiesChanged",
+                body=["org.bluez.Device1", {"Connected": False}, []],
+            )
+        )
+        await asyncio.sleep(0)
+        assert_session_document()
+        backend._bus = None
+
+        self.assertEqual(app.write_value(FF13_CONFIG, cursor), 0)
+        self.assertFalse(app.read_value(FF13_CONFIG).startswith(b"{"))
+        app.read_value(FF16_VERSION, {"mtu": 185})
+        await backend.stop()
+        assert_session_document()
+        self.assertEqual(app.mtu, DEFAULT_MTU)
+
+        app.read_value(FF16_VERSION, {"mtu": 185})
+        self.assertEqual(app.write_value(FF13_CONFIG, cursor), 0)
+        app.reset_connection()
+        assert_session_document()
+        self.assertEqual(app.mtu, DEFAULT_MTU)
+
+    async def test_ff13_cursor_resets_on_peripheral_close(self) -> None:
+        backend = FakeBackend()
+        peripheral = BluezGattPeripheral(
+            self.bridge,
+            backend=backend,
+            hosts=["192.0.2.10"],
+            clock=self.clock,
+            pairing_window_s=120.0,
+            advertising_debounce_s=0.0,
+        )
+        await peripheral.start()
+        try:
+            self.assertEqual(peripheral.app.write_value(FF13_CONFIG, bytes(5)), 0)
+            self.assertFalse(peripheral.app.read_value(FF13_CONFIG).startswith(b"{"))
+            await peripheral.close()
+            session = peripheral.app.read_value(FF13_CONFIG)
+            self.assertTrue(session.startswith(b"{"))
+            self.assertEqual(json.loads(session)["type"], "wmr_ble_session")
+
+            # A second close takes the already-stopped branch and resets too.
+            self.assertEqual(peripheral.app.write_value(FF13_CONFIG, bytes(5)), 0)
+            self.assertFalse(peripheral.app.read_value(FF13_CONFIG).startswith(b"{"))
+            await peripheral.close()
+            session = peripheral.app.read_value(FF13_CONFIG)
+            self.assertTrue(session.startswith(b"{"))
+            self.assertEqual(json.loads(session)["type"], "wmr_ble_session")
+        finally:
+            await peripheral.close()
 
 
 class ProvisioningOnlyTests(unittest.TestCase):

@@ -36,13 +36,15 @@
  */
 
 /*
- * wmr_cfg.h - controller config block (FF13, PROPOSED): HID block-read commands, response
- * parsing, block reassembly, CRC-32, and the FF13 window format served to the phone.
+ * wmr_cfg.h - controller config block (FF13): HID block-read commands, response parsing,
+ * block reassembly, CRC-32, and the FF13 window format served to the phone.
  *
  * Pure C, no BTstack dependency, host-tested. Specified in docs/PROTOCOL.md ("Controller
- * config block, FF13"). NOT wired into the GATT database or the HID handler, and nothing here
- * has been run against a controller or a phone: the command layout comes from Monado and is
- * unverified on this hardware.
+ * config block, FF13", implemented in firmware, read run on hardware: user-reported).
+ * Wired into the firmware: block-read commands and report routing in wmr_controller.c,
+ * the manager in wmr_cfgmgr.c, the FF13 characteristic in wmr_transport.c and
+ * wmr_bridge.gatt. Items still marked unverified in docs/PROTOCOL.md remain open; the
+ * command layout comes from Monado.
  */
 
 #ifndef WMR_CFG_H
