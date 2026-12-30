@@ -598,6 +598,243 @@ static void test_psvr2_calibration_sequence(void){
     CHECK(!wmr_psvr2_get_calibration(WMR_HAND_RIGHT)->valid);
     emit_acl_disconnected(0x00a0, ERROR_CODE_SUCCESS, 0x16);
 }
+
+static void psvr2_set_models(bool left_psvr2, bool right_psvr2){
+    ctrl_stub_set_addresses(true, LEFT_ADDR, true, RIGHT_ADDR);
+    ctrl_stub_set_model(WMR_HAND_LEFT, left_psvr2 ? WMR_MODEL_PSVR2 : WMR_MODEL_WMR);
+    ctrl_stub_set_model(WMR_HAND_RIGHT, right_psvr2 ? WMR_MODEL_PSVR2 : WMR_MODEL_WMR);
+    emit_stack_working();
+}
+
+static void test_psvr2_two_hands_timers(void){
+    printf("controller: PSVR2 timers keep each hand's wake and follow-up separate\n");
+    clear_counters();
+    psvr2_set_models(true, true);
+    ctrl_stub.hid_get_report_calls = 0;
+
+    uint8_t data[WMR_PSVR2_CAL_DATA_SIZE];
+    uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE];
+    psvr2_calibration_data(data);
+
+    /* LEFT opens at t=0 (wake due 250 ms); RIGHT opens at t=100 (due 350 ms). */
+    open_incoming_hand(LEFT_ADDR, 0x00b0, 30);
+    ctrl_stub_advance_ms(100);
+    CHECK(ctrl_stub.hid_get_report_calls == 0);
+    open_incoming_hand(RIGHT_ADDR, 0x00b1, 31);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS - 100);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    CHECK(ctrl_stub.hid_get_report_cids[0] == 30);
+
+    /* LEFT part 0 schedules a follow-up. RIGHT's wake is still pending at t=250
+     * and must not fire until its own 250 ms delay ends at t=350. */
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
+    emit_get_report_response(30, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS - 1);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    ctrl_stub_advance_ms(1);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
+    CHECK(ctrl_stub.hid_get_report_cids[1] == 30);
+
+    /* Complete LEFT before RIGHT's wake comes due. */
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_2, data + WMR_PSVR2_CAL_CHUNK_SIZE);
+    emit_get_report_response(30, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    CHECK(wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS - 1);   /* t=349 */
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
+    ctrl_stub_advance_ms(1);                                /* t=350 */
+    CHECK(ctrl_stub.hid_get_report_calls == 3);
+    CHECK(ctrl_stub.hid_get_report_cids[2] == 31);
+    CHECK(!wmr_psvr2_get_calibration(WMR_HAND_RIGHT)->valid);
+
+    /* RIGHT's own 50 ms follow-up runs after its wake response. */
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
+    emit_get_report_response(31, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 4);
+    CHECK(ctrl_stub.hid_get_report_cids[3] == 31);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_2, data + WMR_PSVR2_CAL_CHUNK_SIZE);
+    emit_get_report_response(31, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    CHECK(wmr_psvr2_get_calibration(WMR_HAND_RIGHT)->valid);
+    ctrl_stub_advance_ms(500);
+    CHECK(ctrl_stub.hid_get_report_calls == 4);
+
+    emit_hid_closed(30);
+    emit_hid_closed(31);
+    emit_acl_disconnected(0x00b0, ERROR_CODE_SUCCESS, 0x16);
+    emit_acl_disconnected(0x00b1, ERROR_CODE_SUCCESS, 0x16);
+}
+
+static void test_psvr2_failed_handshake_retries(void){
+    printf("controller: PSVR2 failed GET_REPORT retries then completes\n");
+    clear_counters();
+    psvr2_set_models(true, false);
+    ctrl_stub.hid_get_report_calls = 0;
+
+    uint8_t data[WMR_PSVR2_CAL_DATA_SIZE];
+    uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE];
+    psvr2_calibration_data(data);
+    open_incoming_hand(LEFT_ADDR, 0x00c0, 40);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+
+    ctrl_stub_capture_begin();
+    emit_get_report_response(40, HID_HANDSHAKE_PARAM_TYPE_ERR_INVALID_REPORT_ID,
+                             NULL, 0);
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(strstr(log_buf, "calibration GET_REPORT failed") != NULL);
+    CHECK(strstr(log_buf, "invalid report ID") != NULL);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);   /* deferred retry */
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
+    CHECK(ctrl_stub.hid_get_report_cids[1] == 40);
+
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
+    emit_get_report_response(40, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 3);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_2, data + WMR_PSVR2_CAL_CHUNK_SIZE);
+    emit_get_report_response(40, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    CHECK(wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    emit_hid_closed(40);
+    emit_acl_disconnected(0x00c0, ERROR_CODE_SUCCESS, 0x16);
+}
+
+static void test_psvr2_invalid_response_retries(void){
+    printf("controller: PSVR2 invalid calibration response retries then completes\n");
+    clear_counters();
+    psvr2_set_models(true, false);
+    ctrl_stub.hid_get_report_calls = 0;
+
+    uint8_t data[WMR_PSVR2_CAL_DATA_SIZE];
+    uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE];
+    uint8_t bad[WMR_PSVR2_FEATURE_REPORT_SIZE];
+    psvr2_calibration_data(data);
+    memset(bad, 0, sizeof(bad));
+    open_incoming_hand(LEFT_ADDR, 0x00d0, 41);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+
+    ctrl_stub_capture_begin();
+    emit_get_report_response(41, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, bad, sizeof(bad));
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(strstr(log_buf, "calibration response invalid") != NULL);
+    CHECK(strstr(log_buf, "retrying") != NULL);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
+    CHECK(ctrl_stub.hid_get_report_cids[1] == 41);
+
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
+    emit_get_report_response(41, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 3);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_2, data + WMR_PSVR2_CAL_CHUNK_SIZE);
+    emit_get_report_response(41, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    CHECK(wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    emit_hid_closed(41);
+    emit_acl_disconnected(0x00d0, ERROR_CODE_SUCCESS, 0x16);
+}
+
+static void test_psvr2_exhausted_budget(void){
+    printf("controller: PSVR2 bounded read budget exhausts to default scales\n");
+    clear_counters();
+    psvr2_set_models(true, false);
+    ctrl_stub.hid_get_report_calls = 0;
+
+    open_incoming_hand(LEFT_ADDR, 0x00e0, 42);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+
+    for (unsigned read = 1; read <= WMR_CFG_PSVR2_CAL_MAX_READS; read++){
+        const bool last = read == WMR_CFG_PSVR2_CAL_MAX_READS;
+        if (last) ctrl_stub_capture_begin();
+        emit_get_report_response(42, HID_HANDSHAKE_PARAM_TYPE_ERR_INVALID_REPORT_ID,
+                                 NULL, 0);
+        if (last){
+            ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+            CHECK(strstr(log_buf, "calibration incomplete after") != NULL);
+            CHECK(strstr(log_buf, "using default scales") != NULL);
+        } else {
+            ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+            CHECK(ctrl_stub.hid_get_report_calls == read + 1);
+        }
+    }
+    CHECK(ctrl_stub.hid_get_report_calls == WMR_CFG_PSVR2_CAL_MAX_READS);
+    CHECK(!wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    ctrl_stub_advance_ms(5000);
+    CHECK(ctrl_stub.hid_get_report_calls == WMR_CFG_PSVR2_CAL_MAX_READS);
+    emit_hid_closed(42);
+    emit_acl_disconnected(0x00e0, ERROR_CODE_SUCCESS, 0x16);
+}
+
+static void test_psvr2_response_timeout(void){
+    printf("controller: PSVR2 unanswered GET_REPORT expires to default scales\n");
+    clear_counters();
+    psvr2_set_models(true, false);
+    ctrl_stub.hid_get_report_calls = 0;
+
+    open_incoming_hand(LEFT_ADDR, 0x00f0, 43);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+
+    ctrl_stub_capture_begin();
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS - 1);
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(strstr(log_buf, "timed out") == NULL);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+
+    ctrl_stub_capture_begin();
+    ctrl_stub_advance_ms(1);
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(strstr(log_buf, "calibration GET_REPORT timed out after") != NULL);
+    CHECK(strstr(log_buf, "using default scales until reconnect") != NULL);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);   /* no resend while BTstack waits */
+    ctrl_stub_advance_ms(5000);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+
+    /* A late response after the deadline does not restart calibration. */
+    uint8_t data[WMR_PSVR2_CAL_DATA_SIZE];
+    uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE];
+    psvr2_calibration_data(data);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
+    emit_get_report_response(43, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    CHECK(!wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    emit_hid_closed(43);
+    emit_acl_disconnected(0x00f0, ERROR_CODE_SUCCESS, 0x16);
+}
+
+static void test_psvr2_refused_request(void){
+    printf("controller: PSVR2 refused GET_REPORT keeps default scales\n");
+    clear_counters();
+    psvr2_set_models(true, false);
+    ctrl_stub.hid_get_report_calls = 0;
+    ctrl_stub.hid_get_report_status = ERROR_CODE_COMMAND_DISALLOWED;
+
+    open_incoming_hand(LEFT_ADDR, 0x0100, 44);
+    ctrl_stub_capture_begin();
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    CHECK(strstr(log_buf, "request refused; using default scales until reconnect") != NULL);
+    ctrl_stub_advance_ms(5000);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    CHECK(!wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+
+    ctrl_stub.hid_get_report_status = ERROR_CODE_SUCCESS;
+    emit_hid_closed(44);
+    emit_acl_disconnected(0x0100, ERROR_CODE_SUCCESS, 0x16);
+}
 #endif
 
 int main(void){
@@ -625,6 +862,12 @@ int main(void){
     test_disconnect_during_connect_releases_attempt();
 #if WMR_CFG_PSVR2_WAKE
     test_psvr2_calibration_sequence();
+    test_psvr2_two_hands_timers();
+    test_psvr2_failed_handshake_retries();
+    test_psvr2_invalid_response_retries();
+    test_psvr2_exhausted_budget();
+    test_psvr2_response_timeout();
+    test_psvr2_refused_request();
 #endif
 
     printf("\n%d checks, %d failures\n", checks, failures);

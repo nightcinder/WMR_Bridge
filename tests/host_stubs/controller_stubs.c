@@ -273,7 +273,7 @@ uint8_t hid_host_send_get_report(uint16_t hid_cid, uint8_t report_type, uint8_t 
         ctrl_stub.hid_get_report_ids[i] = report_id;
     }
     ctrl_stub.hid_get_report_calls++;
-    return ERROR_CODE_SUCCESS;
+    return ctrl_stub.hid_get_report_status;
 }
 
 uint8_t hid_host_send_report(hci_con_handle_t hid_cid, uint8_t report_id,

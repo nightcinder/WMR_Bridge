@@ -303,6 +303,36 @@ static void test_chunks(void){
     wmr_psvr2_calibration_reset(WMR_HAND_RIGHT);
 }
 
+static void test_ticks(void){
+    printf("PSVR2 IMU tick unwrap and 100 ns conversion\n");
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+    CHECK(wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 0) == 0);
+    CHECK(wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 300) == 1000); /* 10/3 device ticks */
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    CHECK(wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 1000) == 3333);
+
+    /* Per-hand state is independent. */
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+    CHECK(wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 1000) == 3333);
+    CHECK(wmr_psvr2_ticks_to_100ns(WMR_HAND_RIGHT, 300) == 1000);
+    CHECK(wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 1000) == 3333);
+
+    /* Moving across the 32-bit wrap is a small delta, not a 287.8 s jump. */
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    uint32_t before = wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 0xffffff00u);
+    uint32_t after = wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 0x00000100u);
+    CHECK(((after - before) & 0xffffffffu) == 1706u); /* 512 * 10/3 */
+
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    CHECK(wmr_psvr2_ticks_to_100ns(WMR_HAND_LEFT, 1000) == 3333);
+    CHECK(wmr_psvr2_ticks_to_100ns(2, 1000) == 0);
+    wmr_psvr2_ticks_reset(2);
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+}
+
 static void test_calibrated_decode(void){
     printf("PSVR2 decode applies valid calibration and rejects bad CRC\n");
     const float pi = 3.14159265358979323846f;
@@ -321,6 +351,8 @@ static void test_calibrated_decode(void){
 
     wmr_psvr2_calibration_reset(WMR_HAND_LEFT);
     wmr_psvr2_calibration_reset(WMR_HAND_RIGHT);
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
     CHECK(WMR_PSVR2_WAKE_FEATURE_ID == WMR_PSVR2_CAL_FEATURE_ID);
 
     /* No calibration: documented default scales, CALIBRATED clear. */
@@ -343,7 +375,7 @@ static void test_calibrated_decode(void){
     CHECK(nearf(d.accel[2], 0.5f * g, 1e-4f));         /* 2048 * g/4096 */
     CHECK(d.stick[0] == 16384 && d.stick[1] == 16384);
     CHECK(d.trigger == 200 && d.battery == 0x65 && d.temperature_raw == 42);
-    CHECK(d.device_ticks == 3330);
+    CHECK(d.device_ticks == 3333);
     CHECK(d.buttons == (WMR_BTN_HOME | WMR_BTN_MENU | WMR_BTN_SQUEEZE |
                         WMR_BTN_THUMBSTICK_CLICK));
 
@@ -383,6 +415,7 @@ int main(void){
     test_feature_crc();
     test_parse_calibration();
     test_chunks();
+    test_ticks();
     test_calibrated_decode();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

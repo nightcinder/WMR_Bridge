@@ -90,7 +90,7 @@ bool wmr_psvr2_feature_crc_ok(const uint8_t *report, uint16_t length){
 
 /* Monado's parse_pssense_calibration() (pssense_driver.c). Offsets, field names and
  * the 3*pi reference-rate fallback come from there; the finite/zero-span guards only
- * decide between calibrated decode and the documented uncalibrated fallback. */
+ * decide between calibrated decode and the documented default-scale fallback. */
 bool wmr_psvr2_parse_calibration(const uint8_t data[WMR_PSVR2_CAL_DATA_SIZE],
                                  wmr_psvr2_calibration_t *out){
     if (data == NULL || out == NULL) return false;
@@ -164,6 +164,12 @@ typedef struct {
 static psvr2_cal_assembly_t cal_assembly[WMR_NUM_CONTROLLERS];
 static wmr_psvr2_calibration_t cal_parsed[WMR_NUM_CONTROLLERS];
 
+/* Per-hand IMU tick unwrap. Monado pssense_driver.c accumulates the unsigned
+ * 32-bit delta and converts ticks with IMU_TICKS_TO_NS(ticks) = ticks * 1000 / 3 ns;
+ * device_ticks are 100 ns units, so the ratio is 10/3. */
+static uint32_t tick_last[WMR_NUM_CONTROLLERS];
+static uint64_t tick_total[WMR_NUM_CONTROLLERS];
+
 wmr_psvr2_cal_chunk_result_t wmr_psvr2_calibration_chunk(unsigned hand,
                                                           const uint8_t *report,
                                                           uint16_t length){
@@ -199,6 +205,21 @@ void wmr_psvr2_calibration_reset(unsigned hand){
     if (hand >= WMR_NUM_CONTROLLERS) return;
     memset(&cal_assembly[hand], 0, sizeof(cal_assembly[hand]));
     memset(&cal_parsed[hand], 0, sizeof(cal_parsed[hand]));
+}
+
+uint32_t wmr_psvr2_ticks_to_100ns(unsigned hand, uint32_t ticks){
+    if (hand >= WMR_NUM_CONTROLLERS) return 0;
+    uint32_t delta = ticks - tick_last[hand];   /* unsigned wrap: 2^32 modulo */
+    tick_last[hand] = ticks;
+    tick_total[hand] += (uint64_t) delta;
+    return (uint32_t) (((tick_total[hand] * UINT64_C(10)) / UINT64_C(3)) &
+                       UINT64_C(0xFFFFFFFF));
+}
+
+void wmr_psvr2_ticks_reset(unsigned hand){
+    if (hand >= WMR_NUM_CONTROLLERS) return;
+    tick_last[hand] = 0;
+    tick_total[hand] = 0;
 }
 
 const wmr_psvr2_calibration_t *wmr_psvr2_get_calibration(unsigned hand){

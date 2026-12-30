@@ -40,15 +40,18 @@
  * Sense controllers.
  *
  * Pure C, no BTstack dependency, host-tested. Protocol facts (report layout, CRC,
- * feature report and calibration offsets) come from Monado's pssense driver:
+ * feature report and calibration offsets) and the calibration formulas come from
+ * Monado's pssense driver:
  *   src/xrt/drivers/pssense/pssense_protocol.h
  *   src/xrt/drivers/pssense/pssense_driver.c
- * and WMR_Bridge docs/PSVR2.md. Nothing here has run on a PSVR2 controller.
+ * The default (uncalibrated) gyro and accel scales are this firmware's documented
+ * fallback, not constants defined by those Monado files. See WMR_Bridge
+ * docs/PSVR2.md. Nothing here has run on a PSVR2 controller.
  *
  * The model is identified during discovery (wmr_discovery.h); this module answers
  * "is this frame PSVR2 input?", checks its CRC, collects and parses the two
- * Feature 0x05 calibration reports and holds the parsed calibration per hand for
- * the PSVR2 decoder in wmr_decoded.c.
+ * Feature 0x05 calibration reports, unwraps the IMU tick counter and holds the
+ * per-hand state for the PSVR2 decoder in wmr_decoded.c.
  */
 
 #ifndef WMR_PSVR2_H
@@ -158,9 +161,11 @@ bool wmr_psvr2_feature_crc_ok(const uint8_t *report, uint16_t length);
  *     gyro_scale = reference rate / span.
  *   - accel_bias = (plus + minus) / 2; accel_scale = gravity / (1 g * span)
  *     expressed as Monado does: (1 / (plus - bias)) * 9.80665.
- * A zero span or a missing plus/minus reference marks the calibration invalid
- * instead of producing an infinite or NaN scale; the decoder then uses the
- * documented default scales and leaves CALIBRATED clear. */
+ * The bridge-side validity guard rejects a zero or non-finite gyro span or accel
+ * span instead of producing an infinite or NaN scale; the decoder then uses the
+ * documented default scales and leaves CALIBRATED clear. It does not reject
+ * every malformed endpoint: for example, zeroed gyro plus/minus references with
+ * a non-zero gyro bias give a non-zero span and pass. */
 bool wmr_psvr2_parse_calibration(const uint8_t data[WMR_PSVR2_CAL_DATA_SIZE],
                                  wmr_psvr2_calibration_t *out);
 
@@ -181,6 +186,17 @@ wmr_psvr2_cal_chunk_result_t wmr_psvr2_calibration_chunk(unsigned hand,
 /* Clear the half-collected block and the parsed calibration for `hand`. Call when a
  * connection starts or ends so a new controller never decodes with old calibration. */
 void wmr_psvr2_calibration_reset(unsigned hand);
+
+/* Convert the report's 32-bit IMU tick counter to `device_ticks` (100 ns units)
+ * for `hand`, unwrapping the raw counter per controller. Monado's
+ * IMU_TICKS_TO_NS(ticks) is (ticks * 1000) / 3 ns, so one IMU tick is 10/3
+ * device ticks. The raw 32-bit counter wraps; keeping only the last raw value
+ * would turn a wrap into a jump of about 287.8 s. Returns 0 for an invalid hand. */
+uint32_t wmr_psvr2_ticks_to_100ns(unsigned hand, uint32_t ticks);
+
+/* Reset the per-hand tick unwrap state. Call on connection open/close beside
+ * wmr_psvr2_calibration_reset(). */
+void wmr_psvr2_ticks_reset(unsigned hand);
 
 /* Calibration for `hand`, or NULL when hand >= WMR_NUM_CONTROLLERS. Check `valid`
  * before applying it. */

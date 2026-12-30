@@ -200,14 +200,16 @@ bool wmr_decoded_from_switch_frame(const wmr_frame_t *frame, uint8_t out[WMR_DEC
 
 /* Offsets are into the frame as captured (frame[0] = 0xA1, frame[1] = report
  * ID), so one is added to Monado's pssense_input_report offsets. The public
- * layout, default scales and calibrated decode follow Monado's pssense driver:
+ * layout and calibrated decode formulas follow Monado's pssense driver:
  *   src/xrt/drivers/pssense/pssense_protocol.h (pssense_input_report_common,
  *   pssense_calibration_data)
- *   src/xrt/drivers/pssense/pssense_driver.c (PSSENSE_GYRO_SCALE_DEG,
- *   PSSENSE_ACCEL_SCALE, parse_pssense_calibration, pssense_update_fusion)
- * See docs/PSVR2.md. Default scales are used until a valid Feature 0x05
- * calibration has been parsed; then values are (raw - bias) * scale and the
- * CALIBRATED flag is set. */
+ *   src/xrt/drivers/pssense/pssense_driver.c (parse_pssense_calibration,
+ *   pssense_update_fusion, IMU_TICKS_TO_NS)
+ * The default scales below are this firmware's documented fallback, not Monado
+ * constants (those Monado files do not define PSSENSE_GYRO_SCALE_DEG or
+ * PSSENSE_ACCEL_SCALE). See docs/PSVR2.md. Default scales are used until a valid
+ * Feature 0x05 calibration has been parsed; then values are (raw - bias) * scale
+ * and the CALIBRATED flag is set. */
 #define PSVR2_OFF_STICK_X       3
 #define PSVR2_OFF_STICK_Y       4
 #define PSVR2_OFF_TRIGGER       5
@@ -218,15 +220,11 @@ bool wmr_decoded_from_switch_frame(const wmr_frame_t *frame, uint8_t out[WMR_DEC
 #define PSVR2_OFF_TEMPERATURE   34
 #define PSVR2_OFF_BATTERY       44      /* raw: high nibble charge state, low nibble level */
 
-/* Default (uncalibrated) scales. 180/1024 degrees per raw count, converted to
- * rad/s: pi/1024. */
+/* Default scales when no valid Feature 0x05 calibration is available: gyro
+ * pi/1024 rad/s per count (180/1024 deg/s) and accel 9.80665/4096 m/s^2 per
+ * count (+-32768 counts for +-8 g). */
 static const float psvr2_gyro_scale = 3.14159265358979323846f / 1024.0f;
-/* +-32768 counts covers +-8 g. */
 static const float psvr2_accel_scale = 9.80665f / 4096.0f;
-/* Monado treats one IMU tick as 333 ns; device_ticks is in 100 ns units. */
-static uint32_t psvr2_ticks_to_100ns(uint32_t ticks){
-    return (uint32_t) (((uint64_t) ticks * 333u) / 100u);
-}
 
 static int16_t get_s16(const uint8_t *p){
     return (int16_t) get16(p);
@@ -246,11 +244,13 @@ bool wmr_decoded_from_psvr2_frame(const wmr_frame_t *frame, uint8_t out[WMR_DECO
     record.hand = frame->hand;
     record.sequence = frame->sequence;
     record.rx_time_us = frame->rx_time_us;
-    record.device_ticks = psvr2_ticks_to_100ns(get32(f + PSVR2_OFF_IMU_TICKS));
+    record.device_ticks = wmr_psvr2_ticks_to_100ns(
+        frame->hand, get32(f + PSVR2_OFF_IMU_TICKS));
     if (calibrated) record.flags |= WMR_DECODED_FLAG_CALIBRATED;
-    for (unsigned i = 0; i < 3; i++){
-        float gyro_raw = (float) get_s16(f + PSVR2_OFF_GYRO + 2 * i);
-        float accel_raw = (float) get_s16(f + PSVR2_OFF_ACCEL + 2 * i);
+    for (size_t i = 0; i < 3; i++){
+        const size_t axis_offset = i * 2u;
+        float gyro_raw = (float) get_s16(f + PSVR2_OFF_GYRO + axis_offset);
+        float accel_raw = (float) get_s16(f + PSVR2_OFF_ACCEL + axis_offset);
         if (calibrated) {
             record.gyro[i] = (gyro_raw - (float) cal->gyro_bias[i]) * cal->gyro_scale[i];
             record.accel[i] = (accel_raw - cal->accel_bias[i]) * cal->accel_scale[i];

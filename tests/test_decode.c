@@ -447,7 +447,7 @@ static void psvr2_frame(uint8_t *f, uint8_t hand){
     psvr2_put16(f + 24, 4096);            /* accel x: +9.80665 m/s^2 */
     psvr2_put16(f + 26, -4096);
     psvr2_put16(f + 28, 2048);
-    psvr2_put32(f + 30, 1000);            /* IMU ticks: 333 ns each */
+    psvr2_put32(f + 30, 1000);            /* IMU ticks: 10/3 device ticks each */
     f[34] = 42;                           /* temperature */
     f[44] = 0x65;                         /* battery state byte */
     psvr2_seal_crc(f);
@@ -466,6 +466,8 @@ static void test_psvr2_decode(void){
     memcpy(frame.data, f, sizeof(f));
 
     uint8_t record[WMR_DECODED_SIZE];
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
     CHECK(wmr_decoded_from_frame(&frame, record));
     wmr_decoded_t d;
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
@@ -480,7 +482,7 @@ static void test_psvr2_decode(void){
     CHECK(near(d.accel[0], 9.80665f, 1e-4f));
     CHECK(near(d.accel[1], -9.80665f, 1e-4f));
     CHECK(near(d.accel[2], 4.903325f, 1e-4f));
-    CHECK(d.device_ticks == 3330);        /* 1000 * 333 ns = 3330 * 100 ns */
+    CHECK(d.device_ticks == 3333);        /* 1000 * 1000/3 ns = 3333333 ns */
     CHECK(d.trackpad[0] == 0 && d.trackpad[1] == 0);
 
     /* The grip and stick-click bits follow the hand's button byte. */

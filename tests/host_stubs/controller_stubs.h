@@ -73,6 +73,7 @@ typedef struct {
     uint16_t hid_get_report_cids[CTRL_STUB_MAX_CALLS];
     uint8_t  hid_get_report_types[CTRL_STUB_MAX_CALLS];
     uint8_t  hid_get_report_ids[CTRL_STUB_MAX_CALLS];
+    uint8_t  hid_get_report_status;   /* returned by hid_host_send_get_report */
 
     unsigned inquiry_start_calls;
     unsigned inquiry_stop_calls;

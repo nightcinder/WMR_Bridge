@@ -64,9 +64,11 @@ project state, hardware results and roadmap are in
   gyro, accel, buttons, stick, trackpad, trigger and battery. It sends raw IMU
   values, not a quaternion. The batched stream (FF14) packs up to 9 records into
   one notification. The app uses FF14. The three streams are mutually exclusive
-  per connection. The bridge does not filter or calibrate either stream.
-  Orientation fusion runs on the phone. See
-  [docs/PROTOCOL.md](docs/PROTOCOL.md).
+  per connection. FF11 stays a byte-for-byte raw pipe; FF12/FF14 apply the
+  per-model decode (Switch factory calibration, PSVR2 CRC-32 and Feature `0x05`
+  calibration when valid, default scales otherwise). WMR records stay in raw
+  sensor axes for FF13 calibration on the phone, where orientation fusion runs.
+  See [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - **BLE link.** The ESP32 advertises as `WMR Bridge`. A phone must pair and bond
   with LE Secure Connections. Every data characteristic refuses an unbonded
   central device. Only one phone is served at a time.
@@ -413,9 +415,10 @@ Full list: [docs/TESTING.md](docs/TESTING.md).
   unauthenticated.
 - Controllers are recognised by name until their addresses are stored. A name
   can be spoofed. See [docs/DISCOVERY.md](docs/DISCOVERY.md).
-- PSVR2 controllers decode into FF12/FF14 with uncalibrated Monado scales, but
-  only PS, Share/Options, L1/R1 and L3/R3 reach the WMR button byte. Face
-  buttons and capacitive touch are not represented. FF13 is not read. See
+- PSVR2 controllers decode into FF12/FF14 after a CRC-32 check, using Feature
+  `0x05` calibration when valid and firmware default scales otherwise, but only
+  PS, Share/Options, L1/R1 and L3/R3 reach the WMR button byte. Face buttons and
+  capacitive touch are not represented. FF13 is not read. See
   [docs/PSVR2.md](docs/PSVR2.md).
 - Switch controllers decode into FF12/FF14 with factory calibration from the
   handshake, but only Home, Minus/Plus, Capture, stick click and ZL/ZR/L/R

@@ -239,7 +239,9 @@ decisions below did not require changing it.
 
 FF11 stays the byte-for-byte raw pipe (its golden-packet test pins it). Decoded
 samples go on a new characteristic so a receiver can choose raw or decoded.
-Fusion (orientation) and calibration run on the phone. This stream carries IMU
+Orientation fusion runs on the phone. WMR FF13 calibration is applied on the
+phone; Switch factory calibration and valid PSVR2 Feature `0x05` calibration are
+applied by the bridge decoder (see "Scales" below). This stream carries IMU
 samples, not a quaternion. The app normally uses FF12. FF11 is for a debug mode.
 
 | Item | UUID | Properties |
@@ -317,17 +319,18 @@ integers are little-endian. Floats are IEEE 754 binary32, little-endian.
 
 A PSVR2 hand decodes through its driver entry (`wmr_controller_driver.c`,
 `wmr_decoded_from_psvr2_frame`). The frame must be exactly 79 bytes with the
-`A1 31` header and a valid trailing CRC-32. Offsets and default scales follow
-Monado's `pssense` driver: gyro is raw x `pi/1024` rad/s; accel is raw x
-`9.80665/4096` m/s^2 (+-8 g); the stick is 0 .. 255 with x `(raw - 128)/128` and
-y `(128 - raw)/128`; the trigger is 0 .. 255; `device_ticks` is the controller
-IMU counter times 333 ns, converted to the record's 100 ns ticks. The IMU
-counter is a 32-bit value, so the converted result is taken modulo 2^32 like
-every `device_ticks`; handling that wrap is part of the same protocol revision
-as the Switch timing contract (P4), not a second wire change. Temperature is a
-raw degrees-C byte and battery is the raw battery-state byte (high nibble
-charge state, low nibble level). Only PS, Share/Options, L1/R1 and L3/R3 map to
-the WMR button bits; face buttons and capacitive touches are not represented.
+`A1 31` header and a valid trailing CRC-32. Offsets and calibration math follow
+Monado's `pssense` driver; the fallback scales are firmware constants: gyro is
+raw x `pi/1024` rad/s; accel is raw x `9.80665/4096` m/s^2 (+-8 g); the stick is
+0 .. 255 with x `(raw - 128)/128` and y `(128 - raw)/128`; the trigger is
+0 .. 255. `device_ticks` unwraps the controller's 32-bit IMU counter per hand
+and converts the accumulated ticks at 10/3 `device_ticks` per IMU tick
+(`ticks * 1000 / 3` ns, Monado `IMU_TICKS_TO_NS`), taken modulo 2^32 like every
+`device_ticks`; crossing the raw counter's 2^32 wrap therefore stays a normal
+small delta instead of a 287.8 s jump. Temperature is a raw degrees-C byte and
+battery is the raw battery-state byte (high nibble charge state, low nibble
+level). Only PS, Share/Options, L1/R1 and L3/R3 map to the WMR button bits; face
+buttons and capacitive touches are not represented.
 `trackpad` stays 0. The `0x31` CRC-32 (Monado seed `0xA1`, 74 report bytes
 before the trailing little-endian CRC) is checked; a mismatch or malformed
 frame is counted in `dec_err`. The bridge reads the two Feature Report `0x05`
@@ -361,7 +364,7 @@ receiver that takes `dt` from the ticks. The replacement, the Switch timing
 contract, is specified in [SWITCH.md](SWITCH.md#timing-contract-specified-not-implemented)
 and summarised under "Proposals" (specified, not implemented).
 
-### Calibration is done on the phone
+### Where calibration is applied
 
 For WMR hands FF12 carries uncalibrated values: `flags` bit 0 is 0. Each WMR
 sample is in the controller's raw sensor axes, only scaled to physical units.
