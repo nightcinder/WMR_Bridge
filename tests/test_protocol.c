@@ -361,8 +361,11 @@ static void test_psvr2_frame(void){
     }
 
     /* The decoded stream carries the PSVR2 report now: it must decode, not be
-     * rejected as a short WMR frame. */
+     * rejected as a short WMR frame. It is stamped once at receipt like the
+     * transport does before queueing. */
     uint8_t record[WMR_DECODED_SIZE];
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+    CHECK(wmr_psvr2_stamp_frame_ticks(&f));
     CHECK(wmr_decoded_from_frame(&f, record));
     wmr_decoded_t d;
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));

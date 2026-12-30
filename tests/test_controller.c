@@ -776,7 +776,7 @@ static void test_psvr2_exhausted_budget(void){
 }
 
 static void test_psvr2_response_timeout(void){
-    printf("controller: PSVR2 unanswered GET_REPORT expires to default scales\n");
+    printf("controller: PSVR2 late GET_REPORT response still completes calibration\n");
     clear_counters();
     psvr2_set_models(true, false);
     ctrl_stub.hid_get_report_calls = 0;
@@ -795,23 +795,72 @@ static void test_psvr2_response_timeout(void){
     ctrl_stub_advance_ms(1);
     ctrl_stub_capture_end(log_buf, sizeof(log_buf));
     CHECK(strstr(log_buf, "calibration GET_REPORT timed out after") != NULL);
-    CHECK(strstr(log_buf, "using default scales until reconnect") != NULL);
+    CHECK(strstr(log_buf, "late response still accepted") != NULL);
     CHECK(ctrl_stub.hid_get_report_calls == 1);   /* no resend while BTstack waits */
     ctrl_stub_advance_ms(5000);
     CHECK(ctrl_stub.hid_get_report_calls == 1);
 
-    /* A late response after the deadline does not restart calibration. */
+    /* The deadline only logged: a late valid response is still parsed, schedules
+     * the deferred follow-up read, and can complete calibration. */
     uint8_t data[WMR_PSVR2_CAL_DATA_SIZE];
     uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE];
     psvr2_calibration_data(data);
     psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
     emit_get_report_response(43, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
                              sizeof(report));
+    CHECK(ctrl_stub.hid_get_report_calls == 1);   /* follow-up stays deferred */
     ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
-    CHECK(ctrl_stub.hid_get_report_calls == 1);
-    CHECK(!wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
+    CHECK(ctrl_stub.hid_get_report_cids[1] == 43);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_2, data + WMR_PSVR2_CAL_CHUNK_SIZE);
+    emit_get_report_response(43, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    CHECK(wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    ctrl_stub_advance_ms(500);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
     emit_hid_closed(43);
     emit_acl_disconnected(0x00f0, ERROR_CODE_SUCCESS, 0x16);
+}
+
+static void test_psvr2_missing_response_reconnect(void){
+    printf("controller: PSVR2 missing GET_REPORT does not block a reconnect\n");
+    clear_counters();
+    psvr2_set_models(true, false);
+    ctrl_stub.hid_get_report_calls = 0;
+
+    open_incoming_hand(LEFT_ADDR, 0x00f1, 45);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    ctrl_stub_capture_begin();
+    ctrl_stub_advance_ms(5000);
+    ctrl_stub_capture_end(log_buf, sizeof(log_buf));
+    CHECK(strstr(log_buf, "timed out") == NULL);   /* logs once, no timer loop */
+    CHECK(ctrl_stub.hid_get_report_calls == 1);    /* no resend while BTstack waits */
+    emit_hid_closed(45);
+    emit_acl_disconnected(0x00f1, ERROR_CODE_SUCCESS, 0x16);
+
+    /* Reconnect resets the stuck wait and starts a fresh calibration sequence. */
+    clear_counters();
+    ctrl_stub.hid_get_report_calls = 0;
+    open_incoming_hand(LEFT_ADDR, 0x00f2, 46);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    uint8_t data[WMR_PSVR2_CAL_DATA_SIZE];
+    uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE];
+    psvr2_calibration_data(data);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
+    emit_get_report_response(46, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_2, data + WMR_PSVR2_CAL_CHUNK_SIZE);
+    emit_get_report_response(46, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    CHECK(wmr_psvr2_get_calibration(WMR_HAND_LEFT)->valid);
+    emit_hid_closed(46);
+    emit_acl_disconnected(0x00f2, ERROR_CODE_SUCCESS, 0x16);
 }
 
 static void test_psvr2_refused_request(void){
@@ -867,6 +916,7 @@ int main(void){
     test_psvr2_invalid_response_retries();
     test_psvr2_exhausted_budget();
     test_psvr2_response_timeout();
+    test_psvr2_missing_response_reconnect();
     test_psvr2_refused_request();
 #endif
 

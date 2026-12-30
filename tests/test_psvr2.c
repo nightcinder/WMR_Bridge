@@ -333,6 +333,76 @@ static void test_ticks(void){
     wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
 }
 
+static void make_tick_frame(wmr_frame_t *frame, uint8_t hand, uint32_t sequence,
+                            uint32_t ticks){
+    uint8_t f[WMR_PSVR2_INPUT_FRAME_MAX];
+    build_input(f);
+    put32(f + WMR_PSVR2_INPUT_OFF_IMU_TICKS, ticks);
+    seal_input_crc(f);
+    memset(frame, 0, sizeof(*frame));
+    frame->hand = hand;
+    frame->sequence = sequence;
+    frame->rx_time_us = 1000u * sequence;
+    frame->length = sizeof(f);
+    memcpy(frame->data, f, sizeof(f));
+}
+
+static void test_stamp_and_replay(void){
+    printf("PSVR2 ticks are stamped once at receipt and decoding is replay-safe\n");
+    wmr_frame_t frames[4];
+    uint8_t record[WMR_DECODED_SIZE];
+    wmr_decoded_t d;
+    static const uint32_t raw_ticks[3] = { 1000, 1300, 1600 };
+    static const uint32_t expected_ticks[3] = { 3333, 4333, 5333 };
+
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+    for (unsigned i = 0; i < 3; i++){
+        make_tick_frame(&frames[i], WMR_HAND_LEFT, 10 + i, raw_ticks[i]);
+        CHECK(wmr_psvr2_stamp_frame_ticks(&frames[i]));
+        CHECK(frames[i].device_ticks_valid);
+        CHECK(frames[i].device_ticks == expected_ticks[i]);
+    }
+
+    /* Decoding several frames of one hand, then decoding the same queued
+     * frames again (what the pump does after a failed notify), keeps the same
+     * device_ticks and does not move the unwrap state. */
+    for (unsigned pass = 0; pass < 2; pass++){
+        for (unsigned i = 0; i < 3; i++){
+            CHECK(wmr_decoded_from_frame(&frames[i], record));
+            CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
+            CHECK(d.device_ticks == expected_ticks[i]);
+        }
+    }
+    make_tick_frame(&frames[3], WMR_HAND_LEFT, 13, 1900);
+    CHECK(wmr_psvr2_stamp_frame_ticks(&frames[3]));
+    CHECK(wmr_decoded_from_frame(&frames[3], record));
+    CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
+    CHECK(d.device_ticks == 6333);            /* 1900 * 10/3, unaffected by replays */
+
+    /* Bad CRC, invalid hand and NULL are not stamped and do not advance ticks. */
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    make_tick_frame(&frames[0], WMR_HAND_LEFT, 20, 0xffffffffu);
+    frames[0].data[20] ^= 0x01u;
+    CHECK(!wmr_psvr2_stamp_frame_ticks(&frames[0]));
+    CHECK(!frames[0].device_ticks_valid);
+    make_tick_frame(&frames[0], 2, 21, 300);
+    CHECK(!wmr_psvr2_stamp_frame_ticks(&frames[0]));
+    CHECK(!wmr_psvr2_stamp_frame_ticks(NULL));
+    make_tick_frame(&frames[1], WMR_HAND_LEFT, 22, 300);
+    CHECK(wmr_psvr2_stamp_frame_ticks(&frames[1]));
+    CHECK(wmr_decoded_from_frame(&frames[1], record));
+    CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
+    CHECK(d.device_ticks == 1000);
+
+    /* The decoder refuses a valid PSVR2 frame that was never stamped. */
+    make_tick_frame(&frames[2], WMR_HAND_LEFT, 23, 400);
+    CHECK(!frames[2].device_ticks_valid);
+    CHECK(!wmr_decoded_from_frame(&frames[2], record));
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+}
+
 static void test_calibrated_decode(void){
     printf("PSVR2 decode applies valid calibration and rejects bad CRC\n");
     const float pi = 3.14159265358979323846f;
@@ -354,6 +424,7 @@ static void test_calibrated_decode(void){
     wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
     wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
     CHECK(WMR_PSVR2_WAKE_FEATURE_ID == WMR_PSVR2_CAL_FEATURE_ID);
+    CHECK(wmr_psvr2_stamp_frame_ticks(&frame));
 
     /* No calibration: documented default scales, CALIBRATED clear. */
     CHECK(wmr_decoded_from_frame(&frame, record));
@@ -385,6 +456,7 @@ static void test_calibrated_decode(void){
     f[11] = 0x1A;
     seal_input_crc(f);
     memcpy(frame.data, f, sizeof(f));
+    CHECK(wmr_psvr2_stamp_frame_ticks(&frame));
     CHECK(wmr_decoded_from_frame(&frame, record));
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
     CHECK(d.flags == 0);
@@ -395,6 +467,7 @@ static void test_calibrated_decode(void){
     memcpy(frame.data, f, sizeof(f));
     seal_input_crc(frame.data);
     frame.data[20] ^= 0x01u;
+    CHECK(!wmr_psvr2_stamp_frame_ticks(&frame));
     CHECK(!wmr_decoded_from_frame(&frame, record));
     uint8_t direct[WMR_DECODED_SIZE];
     CHECK(!wmr_decoded_from_psvr2_frame(&frame, direct));
@@ -403,6 +476,7 @@ static void test_calibrated_decode(void){
     wmr_psvr2_calibration_reset(WMR_HAND_LEFT);
     build_input(f);
     memcpy(frame.data, f, sizeof(f));
+    CHECK(wmr_psvr2_stamp_frame_ticks(&frame));
     CHECK(wmr_decoded_from_frame(&frame, record));
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
     CHECK(d.flags == 0);
@@ -416,6 +490,7 @@ int main(void){
     test_parse_calibration();
     test_chunks();
     test_ticks();
+    test_stamp_and_replay();
     test_calibrated_decode();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

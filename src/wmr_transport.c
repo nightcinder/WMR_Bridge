@@ -59,6 +59,7 @@
 #include "wmr_decode.h"
 #include "wmr_decoded.h"
 #include "wmr_protocol.h"
+#include "wmr_psvr2.h"
 #include "wmr_queue.h"
 #include "wmr_secure.h"
 #include "wmr_stream_mode.h"
@@ -336,9 +337,15 @@ void wmr_transport_submit_report(unsigned hand, const uint8_t *report, uint16_t 
     /* Receive time is captured here, at arrival. Decoding is deferred to the
      * pump, so the HID callback only copies bytes. */
     frame.rx_time_us = (uint64_t) esp_timer_get_time();
+    frame.device_ticks = 0;
     frame.length = length;
     frame.hand = (uint8_t) hand;
+    frame.device_ticks_valid = false;
     memcpy(frame.data, report, length);
+    /* Unwrap a valid PSVR2 IMU tick counter once here, before queueing. The pump
+     * may decode the same queued frame again after a failed notify; it must see
+     * the same device_ticks and must not advance the per-hand unwrap state. */
+    wmr_psvr2_stamp_frame_ticks(&frame);
     if (!wmr_queue_push(&queue, &frame)){
         stats.drop[hand]++;
         if (wmr_episode_note_drop(&drop_episode)){

@@ -908,10 +908,13 @@ static void psvr2_response_timer_fire(btstack_timer_source_t *timer);
  * hid_host_send_get_report() rejects the call until then. Each hand therefore has its
  * own read timer for its wake delay and follow-up reads, and its own response deadline
  * (WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS). BTstack has no GET_REPORT timeout and would stay
- * in W4_GET_REPORT_RESPONSE, so when the deadline fires the hand logs the failure and
- * stops waiting without resending until reconnect. Reads and retries are bounded per
- * connection; an invalid, failed or timed-out read leaves the hand on the default
- * uncalibrated scales. Unverified on hardware (wmr_psvr2.h, docs/PSVR2.md). */
+ * in W4_GET_REPORT_RESPONSE, so when the deadline fires the hand logs a warning and
+ * does not resend, but keeps the read sequence active so a late valid response is still
+ * accepted and can complete calibration. A response that never arrives leaves the hand
+ * on the default uncalibrated scales; connection close/open cancels timers and resets
+ * the sequence. Reads and retries are bounded per connection; an invalid, failed or
+ * unusable read falls back to the default scales. Unverified on hardware
+ * (wmr_psvr2.h, docs/PSVR2.md). */
 static void psvr2_arm(controller_t *c, uint32_t delay_ms, bool wake){
     unsigned hand = (unsigned) (c - controllers);
     if (psvr2_timers[hand].read_armed)
@@ -994,9 +997,10 @@ static void psvr2_response_timer_fire(btstack_timer_source_t *timer){
     unsigned hand = (unsigned) (c - controllers);
     psvr2_timers[hand].response_armed = false;
     if (!psvr2_cal_active[hand]) return;
-    psvr2_cal_active[hand] = false;
+    /* Only log: BTstack still waits for the response and would refuse a resend, but a
+     * late valid response is delivered to the HID handler and must still be parsed. */
     WMR_LOGW("psvr2", "%s calibration GET_REPORT timed out after %u ms (attempt %u/%u); "
-             "using default scales until reconnect",
+             "no resend while BTstack waits, late response still accepted",
              c->name, (unsigned) WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS,
              (unsigned) psvr2_cal_attempts[hand],
              (unsigned) WMR_CFG_PSVR2_CAL_MAX_READS);

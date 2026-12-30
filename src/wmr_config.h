@@ -278,8 +278,8 @@ static inline bool wmr_bridge_hand_enabled(int bridge_hands, int hand){
 #endif
 /* Response deadline for one Feature 0x05 GET_REPORT, per hand. BTstack at the pinned
  * commit has no GET_REPORT timeout and stays in W4_GET_REPORT_RESPONSE, so if this
- * expires the hand stops waiting and logs the fallback; it does not resend, because a
- * request while the previous one is outstanding is refused until reconnect. */
+ * expires the hand logs a warning and does not resend; the read sequence stays active so
+ * a late valid response is still parsed and can complete calibration. */
 #ifndef WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS
 #define WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS 1000
 #endif

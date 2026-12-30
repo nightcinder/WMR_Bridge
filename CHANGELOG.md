@@ -60,21 +60,24 @@ This file records what each release contains; hardware evidence stays in
   seed `0xA3`) with a deferred follow-up read bounded by
   `WMR_CFG_PSVR2_CAL_MAX_READS`, parses Monado's gyro/accel bias and scale
   fields (`parse_pssense_calibration`), and applies them to FF12/FF14 with the
-  `CALIBRATED` flag set; an incomplete, invalid, timed-out or unusable
-  calibration falls back to the firmware's documented default scales with the
-  flag clear. Each hand has its own wake/follow-up timer and response deadline
+  `CALIBRATED` flag set; an incomplete, invalid or unusable calibration falls
+  back to the firmware's documented default scales with the flag clear. Each
+  hand has its own wake/follow-up timer and response deadline
   (`WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS`, 1000 ms), so one hand's follow-up read
-  cannot shorten the other hand's wake delay, and an unanswered GET_REPORT logs
-  the timeout and stops waiting without resending until reconnect. The 32-bit
-  IMU tick counter is unwrapped per hand and converted at 10/3 `device_ticks`
-  per IMU tick (`ticks * 1000 / 3` ns, Monado `IMU_TICKS_TO_NS`) so crossing
-  the counter wrap stays a normal delta instead of a 287.8 s jump. Calibration
-  and tick-unwrap state are cleared on connect/disconnect, and
+  cannot shorten the other hand's wake delay; an unanswered GET_REPORT logs the
+  timeout without resending while BTstack waits and keeps the read sequence
+  active so a late valid response still completes calibration. The 32-bit IMU
+  tick counter is unwrapped per hand once when the frame arrives, carried on the
+  queued frame, and converted at 10/3 `device_ticks` per IMU tick
+  (`ticks * 1000 / 3` ns, Monado `IMU_TICKS_TO_NS`) so crossing the counter wrap
+  stays a normal delta instead of a 287.8 s jump and a failed-notify replay
+  keeps the same `device_ticks`. Calibration and tick-unwrap state are cleared
+  on connect/disconnect, and
   `WMR_CFG_PSVR2_WAKE=0` disables the reads. Report layout, CRC and calibration
   math are cited to Monado's `pssense_protocol.h` and `pssense_driver.c`; the
   fallback scales are documented as firmware constants, not Monado definitions.
-  Host tests added in `tests/test_psvr2.c` and `tests/test_controller.c`; never
-  run on a PSVR2 controller.
+  Host tests added in `tests/test_psvr2.c`, `tests/test_batch.c` and
+  `tests/test_controller.c`; never run on a PSVR2 controller.
 
 ## 0.3.28 — 2026-11-26
 

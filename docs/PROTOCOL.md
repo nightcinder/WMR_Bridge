@@ -324,10 +324,13 @@ Monado's `pssense` driver; the fallback scales are firmware constants: gyro is
 raw x `pi/1024` rad/s; accel is raw x `9.80665/4096` m/s^2 (+-8 g); the stick is
 0 .. 255 with x `(raw - 128)/128` and y `(128 - raw)/128`; the trigger is
 0 .. 255. `device_ticks` unwraps the controller's 32-bit IMU counter per hand
-and converts the accumulated ticks at 10/3 `device_ticks` per IMU tick
-(`ticks * 1000 / 3` ns, Monado `IMU_TICKS_TO_NS`), taken modulo 2^32 like every
-`device_ticks`; crossing the raw counter's 2^32 wrap therefore stays a normal
-small delta instead of a 287.8 s jump. Temperature is a raw degrees-C byte and
+once when the frame arrives and converts the accumulated ticks at 10/3
+`device_ticks` per IMU tick (`ticks * 1000 / 3` ns, Monado `IMU_TICKS_TO_NS`),
+taken modulo 2^32 like every `device_ticks`; crossing the raw counter's 2^32
+wrap therefore stays a normal small delta instead of a 287.8 s jump. The
+unwrapped value is carried on the queued frame, so a failed-notify retry that
+decodes the same queued frame again yields the same `device_ticks` and does not
+affect later frames. Temperature is a raw degrees-C byte and
 battery is the raw battery-state byte (high nibble charge state, low nibble
 level). Only PS, Share/Options, L1/R1 and L3/R3 map to the WMR button bits; face
 buttons and capacitive touches are not represented.

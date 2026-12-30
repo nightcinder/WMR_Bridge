@@ -166,7 +166,9 @@ static wmr_psvr2_calibration_t cal_parsed[WMR_NUM_CONTROLLERS];
 
 /* Per-hand IMU tick unwrap. Monado pssense_driver.c accumulates the unsigned
  * 32-bit delta and converts ticks with IMU_TICKS_TO_NS(ticks) = ticks * 1000 / 3 ns;
- * device_ticks are 100 ns units, so the ratio is 10/3. */
+ * device_ticks are 100 ns units, so the ratio is 10/3. These are advanced once
+ * per received frame by wmr_psvr2_stamp_frame_ticks(), never by decoding, so a
+ * queued frame re-decoded after a failed notify keeps its device_ticks. */
 static uint32_t tick_last[WMR_NUM_CONTROLLERS];
 static uint64_t tick_total[WMR_NUM_CONTROLLERS];
 
@@ -214,6 +216,16 @@ uint32_t wmr_psvr2_ticks_to_100ns(unsigned hand, uint32_t ticks){
     tick_total[hand] += (uint64_t) delta;
     return (uint32_t) (((tick_total[hand] * UINT64_C(10)) / UINT64_C(3)) &
                        UINT64_C(0xFFFFFFFF));
+}
+
+bool wmr_psvr2_stamp_frame_ticks(wmr_frame_t *frame){
+    if (!frame || frame->hand >= WMR_NUM_CONTROLLERS) return false;
+    if (!wmr_psvr2_input_crc_ok(frame->data, frame->length)) return false;
+    const uint8_t *f = frame->data;
+    frame->device_ticks = wmr_psvr2_ticks_to_100ns(
+        frame->hand, psvr2_get_le32(f + WMR_PSVR2_INPUT_OFF_IMU_TICKS));
+    frame->device_ticks_valid = true;
+    return true;
 }
 
 void wmr_psvr2_ticks_reset(unsigned hand){

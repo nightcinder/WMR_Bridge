@@ -29,8 +29,8 @@ the linked Monado files. None of it has run on a PSVR2 controller.
 | Model storage (`wmr_addr_record_*`) | The 16-byte NVS record keeps version 1 and uses the first reserved byte (offset 14) for two model bits per hand: `00` = WMR, `01` = PSVR2. Model bits are written only for a valid hand. Older firmware ignores that byte, so downgrading keeps the addresses and reads both hands as WMR. An unknown value makes the record invalid instead of guessing. |
 | Connection state (`wmr_controller.c`) | The model is copied from discovery (or from the name of an incoming connection) into the hand, saved with its address, restored at boot, and shown by `s` as `model=WMR` / `model=PSVR2`. |
 | Raw stream (FF11) | A PSVR2 input report (byte 0 `0xA1`, byte 1 `0x31`, up to 79 bytes) is forwarded byte-for-byte with the usual per-hand sequence number. `WMR_CFG_MAX_FRAME` defaults to 80 for every image. |
-| Decoded stream (FF12/FF14) | A 79-byte `0x31` frame with a valid CRC-32 is decoded into the same 56-byte record as a WMR frame (`wmr_decoded_from_frame` dispatches through the driver table). The offsets and scales are below. Frames that are not exactly 79 bytes with the `A1 31` header, or whose trailing CRC-32 does not match, are counted in `dec_err`. When the Feature `0x05` calibration parsed successfully the decoder applies its gyro/accel bias and scale and sets the record's `CALIBRATED` flag (`flags` bit 0); otherwise it keeps the default scales and leaves the flag clear. |
-| HID wake and calibration (`WMR_CFG_PSVR2_WAKE`) | On `descriptor available`, a PSVR2 hand schedules a read of HID Feature Report `0x05` over the HID control channel after `WMR_CFG_PSVR2_WAKE_DELAY_MS` (250 ms). The delay lets BTstack finish the SET_PROTOCOL(report) it queues on incoming/reconnect links. Outgoing links do not send SET_PROTOCOL. The response is checked against the Feature `0x05` CRC-32 and parsed as one of the two calibration parts (`0x00` and `0x81`, 58 bytes each, 116 total). After a valid part is stored, a timer (`WMR_CFG_PSVR2_CAL_DELAY_MS`, 50 ms) schedules the follow-up read, because BTstack restores its HID connection state only after the GET_REPORT response callback returns. Each hand has its own read timer and response deadline, so a follow-up read on one hand never restarts or fires the other hand's wake delay. Reads are bounded by `WMR_CFG_PSVR2_CAL_MAX_READS` (4 attempts including the wake read). Each sent request also arms a per-hand response deadline (`WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS`, 1000 ms): BTstack at the pinned commit has no GET_REPORT timeout and stays in `W4_GET_REPORT_RESPONSE`, so when the deadline expires the bridge logs the timeout and stops waiting, without resending until reconnect. On failure, timeout or exhaustion the bridge logs and falls back to default scales. The handshake status, response length and calibration outcome are logged; the payload is hex-dumped when `WMR_CFG_REPORT_HEXDUMP=1`. Calibration and tick-unwrap state are cleared when the connection opens or closes. |
+| Decoded stream (FF12/FF14) | A 79-byte `0x31` frame with a valid CRC-32 is decoded into the same 56-byte record as a WMR frame (`wmr_decoded_from_frame` dispatches through the driver table). The offsets and scales are below. Frames that are not exactly 79 bytes with the `A1 31` header, or whose trailing CRC-32 does not match, are counted in `dec_err`. When the Feature `0x05` calibration parsed successfully the decoder applies its gyro/accel bias and scale and sets the record's `CALIBRATED` flag (`flags` bit 0); otherwise it keeps the default scales and leaves the flag clear. The IMU tick counter is unwrapped once at receipt and carried on the queued frame, so a failed-notify retry that decodes the same frame again yields the same `device_ticks` and does not disturb later frames. |
+| HID wake and calibration (`WMR_CFG_PSVR2_WAKE`) | On `descriptor available`, a PSVR2 hand schedules a read of HID Feature Report `0x05` over the HID control channel after `WMR_CFG_PSVR2_WAKE_DELAY_MS` (250 ms). The delay lets BTstack finish the SET_PROTOCOL(report) it queues on incoming/reconnect links. Outgoing links do not send SET_PROTOCOL. The response is checked against the Feature `0x05` CRC-32 and parsed as one of the two calibration parts (`0x00` and `0x81`, 58 bytes each, 116 total). After a valid part is stored, a timer (`WMR_CFG_PSVR2_CAL_DELAY_MS`, 50 ms) schedules the follow-up read, because BTstack restores its HID connection state only after the GET_REPORT response callback returns. Each hand has its own read timer and response deadline, so a follow-up read on one hand never restarts or fires the other hand's wake delay. Reads are bounded by `WMR_CFG_PSVR2_CAL_MAX_READS` (4 attempts including the wake read). Each sent request also arms a per-hand response deadline (`WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS`, 1000 ms): BTstack at the pinned commit has no GET_REPORT timeout and stays in `W4_GET_REPORT_RESPONSE`, so when the deadline expires the bridge logs the timeout and does not resend, but keeps the read sequence active so a late valid response is still parsed and can complete calibration. If no response ever arrives, the hand stays on default scales until reconnect resets the sequence. Failed or invalid responses retry within the read budget; exhaustion or an unusable calibration falls back to default scales. The handshake status, response length and calibration outcome are logged; the payload is hex-dumped when `WMR_CFG_REPORT_HEXDUMP=1`. Calibration and tick-unwrap state are cleared when the connection opens or closes. |
 | FF13 | The Microsoft config-block read is not sent to a PSVR2 hand. It is WMR-specific. The companion app sees FF13 idle for that hand; PSVR2 calibration comes from Feature `0x05` and is applied in the bridge decoder. |
 | FF17 status | `left_model` / `right_model` (0 = WMR, 1 = PSVR2) let the phone tell the hands apart before it chooses a stream. |
 | Report classification | For a PSVR2 hand only `0x31` frames are forwarded. Anything else is counted in `other_reports`. WMR hands keep the existing `0x01` input / `0x02`+`0x06` config split. |
@@ -48,13 +48,16 @@ All multi-byte fields are little-endian.
 | 10 .. 12 | 3 x u8 | buttons | PS -> home, Share/Options -> menu, L1/R1 -> squeeze, L3/R3 -> thumbstick click; face buttons and capacitive touches have no WMR bit |
 | 18 .. 23 | 3 x i16 | gyro x, y, z | with valid Feature `0x05` calibration `(raw - gyro_bias) * gyro_scale` rad/s; otherwise raw x `pi/1024` rad/s |
 | 24 .. 29 | 3 x i16 | accel x, y, z | with valid Feature `0x05` calibration `(raw - accel_bias) * accel_scale` m/s^2; otherwise raw x `9.80665/4096` m/s^2 (+-8 g range) |
-| 30 .. 33 | u32 | IMU ticks | unwrapped per hand and converted at 10/3 `device_ticks` per IMU tick (`ticks * 1000 / 3 ns`, Monado `IMU_TICKS_TO_NS`), stored modulo 2^32 |
+| 30 .. 33 | u32 | IMU ticks | unwrapped per hand once at receipt and converted at 10/3 `device_ticks` per IMU tick (`ticks * 1000 / 3 ns`, Monado `IMU_TICKS_TO_NS`), stored modulo 2^32 |
 | 34 | u8 | temperature | `temperature_raw` |
 | 44 | u8 | battery state | raw byte in `battery` (high nibble charge state, low nibble 0 .. 10 level) |
 
 `trackpad` stays 0 (the controller has none), and the record's
 `sequence`/`rx_time_us` are the bridge's per-hand values, not the controller's own
-packet counter. `flags` bit 0 (`CALIBRATED`) is set when the Feature `0x05`
+packet counter. The per-hand tick unwrap advances once when a queued frame
+arrives; its `device_ticks` travels with the frame, so decoding the same queued
+frame again after a failed notify keeps the same value and later frames are
+unaffected. `flags` bit 0 (`CALIBRATED`) is set when the Feature `0x05`
 calibration is valid and applied; uncalibrated PSVR2 samples keep it clear.
 
 The `0x31` report carries a CRC-32 over the report body. Monado seeds it with the
@@ -113,8 +116,10 @@ A failed or unusable read logs `calibration GET_REPORT failed`, `calibration
 response invalid (id/length/CRC/part); retrying`, `calibration incomplete after
 N reads; using default scales` or `calibration parsed but unusable; using default
 scales`. An unanswered request logs `calibration GET_REPORT timed out after 1000
-ms (attempt N/4); using default scales until reconnect` and does not resend. The
-decoder continues with the default scales and `CALIBRATED` clear.
+ms (attempt N/4); no resend while BTstack waits, late response still accepted`
+and does not resend while BTstack waits. A late valid response is still parsed
+and can complete calibration; if no response ever arrives the decoder keeps the
+default scales with `CALIBRATED` clear until reconnect resets the sequence.
 `LEFT address:...(discovered, stored, model PSVR2)` is printed at boot and by `s`.
 
 ## What is not implemented
@@ -140,8 +145,9 @@ decoder continues with the default scales and `CALIBRATED` clear.
    `WMR_CFG_PSVR2_CAL_MAX_READS` times with `WMR_CFG_PSVR2_CAL_DELAY_MS` spacing;
    check the console lines above and whether the parsed calibration is valid. If
    the controller never answers, the per-hand response deadline logs the timeout
-   and stops waiting instead of resending (BTstack has no GET_REPORT timeout and
-   an immediate resend would be refused until reconnect). BTstack's rule that
+   and does not resend (BTstack has no GET_REPORT timeout and an immediate
+   resend would be refused until reconnect), while keeping the read sequence
+   active for a late response; reconnect resets it. BTstack's rule that
    `GET_REPORT` may only be sent after the response callback returns has not been
    exercised against a PSVR2 controller with this firmware.
 2. Is the input report exactly 79 bytes (`A1 31` + 77 payload), or can it be
@@ -183,7 +189,7 @@ element type before raising the frame limit again.
 | `WMR_CFG_PSVR2_WAKE_DELAY_MS` | `250` | Delay between descriptor-available and the Feature Report `0x05` read, so SET_PROTOCOL can complete first. |
 | `WMR_CFG_PSVR2_CAL_DELAY_MS` | `50` | Delay before the follow-up Feature `0x05` read, because BTstack only restores the HID connection state after the GET_REPORT response callback returns. |
 | `WMR_CFG_PSVR2_CAL_MAX_READS` | `4` | Maximum Feature `0x05` reads per connection (including the wake read), so a controller that never returns both parts cannot keep the timer alive. |
-| `WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS` | `1000` | Per-hand deadline for one Get_Report response. On expiry the hand logs the timeout and stops waiting; it does not resend while BTstack still waits. |
+| `WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS` | `1000` | Per-hand deadline for one Get_Report response. On expiry the hand logs the timeout without resending while BTstack waits and keeps the read sequence active for a late valid response; reconnect resets it. |
 | `WMR_CFG_MAX_FRAME` | `80` | Must stay `>= 79`; checked at compile time. |
 | `WMR_CFG_REPORT_HEXDUMP` | `0` | Also hex-dumps the Feature Report `0x05` response. |
 

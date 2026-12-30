@@ -53,8 +53,10 @@
 typedef struct {
     uint32_t sequence;                    /* per-hand, starts at 1 */
     uint64_t rx_time_us;                  /* esp_timer time at receipt; 0 if unknown */
+    uint32_t device_ticks;                /* PSVR2: unwrapped 100 ns ticks stamped at receipt */
     uint16_t length;
     uint8_t  hand;
+    bool     device_ticks_valid;          /* PSVR2 frame was stamped once at receipt */
     uint8_t  data[WMR_CFG_MAX_FRAME];
 } wmr_frame_t;
 

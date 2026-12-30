@@ -216,7 +216,6 @@ bool wmr_decoded_from_switch_frame(const wmr_frame_t *frame, uint8_t out[WMR_DEC
 #define PSVR2_OFF_BUTTONS       10      /* 3 bytes */
 #define PSVR2_OFF_GYRO          18      /* 3 x i16 LE */
 #define PSVR2_OFF_ACCEL         24      /* 3 x i16 LE */
-#define PSVR2_OFF_IMU_TICKS     30      /* u32 LE */
 #define PSVR2_OFF_TEMPERATURE   34
 #define PSVR2_OFF_BATTERY       44      /* raw: high nibble charge state, low nibble level */
 
@@ -236,6 +235,10 @@ bool wmr_decoded_from_psvr2_frame(const wmr_frame_t *frame, uint8_t out[WMR_DECO
     if (!wmr_psvr2_is_input_report(frame->data, frame->length)) return false;
     if (!wmr_psvr2_input_crc_ok(frame->data, frame->length)) return false;
 
+    /* device_ticks is unwrapped once at receipt (wmr_psvr2_stamp_frame_ticks)
+     * and carried on the frame, so re-decoding a queued frame after a failed
+     * notify is replay-safe and never advances tick-unwrap state. */
+    if (!frame->device_ticks_valid) return false;
     const uint8_t *f = frame->data;
     const wmr_psvr2_calibration_t *cal = wmr_psvr2_get_calibration(frame->hand);
     const bool calibrated = cal != NULL && cal->valid;
@@ -244,8 +247,7 @@ bool wmr_decoded_from_psvr2_frame(const wmr_frame_t *frame, uint8_t out[WMR_DECO
     record.hand = frame->hand;
     record.sequence = frame->sequence;
     record.rx_time_us = frame->rx_time_us;
-    record.device_ticks = wmr_psvr2_ticks_to_100ns(
-        frame->hand, get32(f + PSVR2_OFF_IMU_TICKS));
+    record.device_ticks = frame->device_ticks;
     if (calibrated) record.flags |= WMR_DECODED_FLAG_CALIBRATED;
     for (size_t i = 0; i < 3; i++){
         const size_t axis_offset = i * 2u;

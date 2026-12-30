@@ -468,6 +468,7 @@ static void test_psvr2_decode(void){
     uint8_t record[WMR_DECODED_SIZE];
     wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
     wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+    CHECK(wmr_psvr2_stamp_frame_ticks(&frame));
     CHECK(wmr_decoded_from_frame(&frame, record));
     wmr_decoded_t d;
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
@@ -490,6 +491,7 @@ static void test_psvr2_decode(void){
     frame.hand = WMR_HAND_RIGHT;
     frame.sequence = 124;
     memcpy(frame.data, f, sizeof(f));
+    CHECK(wmr_psvr2_stamp_frame_ticks(&frame));
     CHECK(wmr_decoded_from_frame(&frame, record));
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
     CHECK(d.buttons == (WMR_BTN_HOME | WMR_BTN_MENU | WMR_BTN_SQUEEZE | WMR_BTN_THUMBSTICK_CLICK));

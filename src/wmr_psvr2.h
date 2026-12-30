@@ -61,6 +61,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "wmr_codec.h"
+#include "wmr_protocol.h"
 
 /* True if `frame` is a PSVR2 input report as delivered by the HID host: A1 header,
  * report ID 0x31, 77 payload bytes (79 total, WMR_PSVR2_INPUT_FRAME_MAX). The length is
@@ -87,6 +88,11 @@ static inline bool wmr_psvr2_is_input_report(const uint8_t *frame, uint16_t leng
 #define WMR_PSVR2_INPUT_CRC_SEED     0xA1
 #define WMR_PSVR2_INPUT_CRC_OFFSET   75
 #define WMR_PSVR2_INPUT_CRC_BODY     (WMR_PSVR2_INPUT_CRC_OFFSET - 1)   /* 74 report bytes */
+
+/* 32-bit LE IMU tick counter in the captured 79-byte frame (offset 30 = one
+ * byte past Monado's pssense_input_report layout because frame[0] is the A1
+ * HID header; pssense_protocol.h pssense_input_report_common). */
+#define WMR_PSVR2_INPUT_OFF_IMU_TICKS 30
 
 /* Feature report CRC (pssense_protocol.h: FEATURE_REPORT_CRC32_SEED 0xA3,
  * FEATURE_REPORT_LENGTH 64; pssense_driver.c pssense_get_calibration_data). Monado
@@ -191,8 +197,19 @@ void wmr_psvr2_calibration_reset(unsigned hand);
  * for `hand`, unwrapping the raw counter per controller. Monado's
  * IMU_TICKS_TO_NS(ticks) is (ticks * 1000) / 3 ns, so one IMU tick is 10/3
  * device ticks. The raw 32-bit counter wraps; keeping only the last raw value
- * would turn a wrap into a jump of about 287.8 s. Returns 0 for an invalid hand. */
+ * would turn a wrap into a jump of about 287.8 s. Returns 0 for an invalid hand.
+ * This advances per-hand unwrap state, so call it once when a frame arrives via
+ * wmr_psvr2_stamp_frame_ticks(); decoding must use the stamped value. */
 uint32_t wmr_psvr2_ticks_to_100ns(unsigned hand, uint32_t ticks);
+
+/* Stamp a valid, exact 79-byte PSVR2 0x31 frame with its per-hand unwrapped
+ * `device_ticks` (100 ns units) at receipt. The IMU tick field is at frame offset
+ * 30 (u32 LE; one byte past Monado's pssense_input_report offsets because
+ * frame[0] is the HID 0xA1 header; pssense_protocol.h pssense_input_report_common).
+ * Returns false without changing tick state for a non-PSVR2, malformed or
+ * CRC-mismatched frame (and for an invalid hand or NULL frame). Call once
+ * before queueing; decoding is then stateless and replay-safe. */
+bool wmr_psvr2_stamp_frame_ticks(wmr_frame_t *frame);
 
 /* Reset the per-hand tick unwrap state. Call on connection open/close beside
  * wmr_psvr2_calibration_reset(). */
