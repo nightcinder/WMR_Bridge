@@ -52,6 +52,7 @@
 #include "wmr_linkdiag.h"
 #include "wmr_linkwait.h"
 #include "wmr_log.h"
+#include "wmr_psvr2.h"
 #include "wmr_switch.h"
 #include "wmr_transport.h"
 
@@ -845,6 +846,21 @@ static void print_addresses(void){
 static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
                                uint8_t *packet, uint16_t size);
 
+/* Per-connection Feature 0x05 read state. The first read wakes the controller; a
+ * successful response carries one half of the calibration block and asks for the other
+ * half (wmr_psvr2_calibration_chunk). Resetting on connection open/close also drops the
+ * parsed calibration so a different controller on the same hand never uses it. */
+static uint8_t psvr2_cal_attempts[WMR_NUM_CONTROLLERS];
+static bool psvr2_cal_active[WMR_NUM_CONTROLLERS];
+
+static void psvr2_state_reset(unsigned hand){
+    if (hand >= WMR_NUM_CONTROLLERS) return;
+    psvr2_cal_active[hand] = false;
+    psvr2_cal_attempts[hand] = 0;
+    controllers[hand].psvr2_wake_pending = false;
+    wmr_psvr2_calibration_reset(hand);
+}
+
 #if WMR_CFG_PSVR2_WAKE
 static btstack_timer_source_t psvr2_wake_timer;
 static void psvr2_wake_timer_fire(btstack_timer_source_t *timer);
@@ -853,27 +869,61 @@ static void psvr2_wake_timer_fire(btstack_timer_source_t *timer);
  * the control channel. Do not send it from inside DESCRIPTOR_AVAILABLE: on an incoming
  * or reconnect link BTstack still has SET_PROTOCOL(report) queued, and starting a
  * control-channel transaction there skips it. A short delay lets SET_PROTOCOL finish
- * first, and works the same for outgoing links (which do not send it). One attempt per
- * connection; the response is logged by HID_SUBEVENT_GET_REPORT_RESPONSE. Unverified on
- * hardware (wmr_psvr2.h, docs/PSVR2.md). */
-static void psvr2_wake(controller_t *c, uint8_t feature_id){
-    uint8_t status = hid_host_send_get_report(c->cid, HID_REPORT_TYPE_FEATURE, feature_id);
-    WMR_LOGI("psvr2", "%s wake request: GET_REPORT feature 0x%02x, status=%s (0x%02x)",
-             c->name, feature_id, pair_status_text(status), status);
-    if (status != ERROR_CODE_SUCCESS)
-        WMR_LOGW("psvr2", "%s wake request refused; reconnect (l/r) to try again", c->name);
-}
-
-static void psvr2_wake_arm(controller_t *c){
+ * first, and works the same for outgoing links (which do not send it).
+ *
+ * The same Feature Report read also returns the two-part calibration block (Monado's
+ * pssense_get_calibration_data reads Feature 0x05 twice, part IDs 0 and 0x81). The next
+ * read cannot be sent from HID_SUBEVENT_GET_REPORT_RESPONSE: BTstack restores
+ * HID_HOST_CONNECTION_ESTABLISHED only after that callback returns, and
+ * hid_host_send_get_report() rejects the call until then. The shared timer therefore
+ * also schedules each follow-up read after a short delay. Reads and retries are bounded
+ * per connection; an invalid or failed response leaves the hand on the default
+ * uncalibrated scales. Unverified on hardware (wmr_psvr2.h, docs/PSVR2.md). */
+static void psvr2_arm(controller_t *c, uint32_t delay_ms, bool wake){
     c->psvr2_wake_pending = true;
     /* Restart on every arm: both hands can become ready inside one delay window, and a
      * shared timer that kept its original deadline would give the second hand a much
      * shorter delay (possibly none) before its GET_REPORT. */
     btstack_run_loop_remove_timer(&psvr2_wake_timer);
-    btstack_run_loop_set_timer(&psvr2_wake_timer, WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    btstack_run_loop_set_timer(&psvr2_wake_timer, delay_ms);
     btstack_run_loop_add_timer(&psvr2_wake_timer);
-    WMR_LOGI("psvr2", "%s wake scheduled in %u ms",
-             c->name, (unsigned) WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    WMR_LOGI("psvr2", "%s %s scheduled in %u ms",
+             c->name, wake ? "wake" : "calibration read", (unsigned) delay_ms);
+}
+
+static bool psvr2_request(controller_t *c, uint8_t feature_id, bool wake){
+    uint8_t status = hid_host_send_get_report(c->cid, HID_REPORT_TYPE_FEATURE, feature_id);
+    if (wake){
+        WMR_LOGI("psvr2", "%s wake request: GET_REPORT feature 0x%02x, status=%s (0x%02x)",
+                 c->name, feature_id, pair_status_text(status), status);
+    } else {
+        WMR_LOGI("psvr2", "%s calibration read: GET_REPORT feature 0x%02x, status=%s (0x%02x)",
+                 c->name, feature_id, pair_status_text(status), status);
+    }
+    if (status != ERROR_CODE_SUCCESS)
+        WMR_LOGW("psvr2", "%s Feature 0x%02x request refused; using default scales until reconnect",
+                 c->name, feature_id);
+    return status == ERROR_CODE_SUCCESS;
+}
+
+static void psvr2_wake_arm(controller_t *c){
+    unsigned hand = (unsigned) (c - controllers);
+    psvr2_cal_active[hand] = true;
+    psvr2_cal_attempts[hand] = 0;
+    psvr2_arm(c, WMR_CFG_PSVR2_WAKE_DELAY_MS, true);
+}
+
+/* Schedule the next Feature 0x05 read after a response, or stop when the bounded
+ * attempt budget is spent. Called from the HID event handler, never synchronously before
+ * the callback returns. */
+static void psvr2_schedule_next(controller_t *c, unsigned hand){
+    if (psvr2_cal_attempts[hand] >= WMR_CFG_PSVR2_CAL_MAX_READS){
+        WMR_LOGW("psvr2", "%s calibration incomplete after %u reads; using default scales",
+                 c->name, (unsigned) psvr2_cal_attempts[hand]);
+        psvr2_cal_active[hand] = false;
+        return;
+    }
+    psvr2_arm(c, WMR_CFG_PSVR2_CAL_DELAY_MS, false);
 }
 
 static void psvr2_wake_timer_fire(btstack_timer_source_t *timer){
@@ -883,9 +933,19 @@ static void psvr2_wake_timer_fire(btstack_timer_source_t *timer){
         if (!c->psvr2_wake_pending) continue;
         c->psvr2_wake_pending = false;
         if (!c->cid || !c->descriptor_available) continue;
+        if (!psvr2_cal_active[i]) continue;
         const wmr_controller_driver_t *driver = wmr_controller_driver(c->model);
         if (!driver || !driver->wake_feature_id) continue;
-        psvr2_wake(c, driver->wake_feature_id);
+        if (psvr2_cal_attempts[i] >= WMR_CFG_PSVR2_CAL_MAX_READS){
+            WMR_LOGW("psvr2", "%s calibration incomplete after %u reads; using default scales",
+                     c->name, (unsigned) psvr2_cal_attempts[i]);
+            psvr2_cal_active[i] = false;
+            continue;
+        }
+        bool wake = psvr2_cal_attempts[i] == 0;
+        psvr2_cal_attempts[i]++;
+        if (!psvr2_request(c, driver->wake_feature_id, wake))
+            psvr2_cal_active[i] = false;
     }
 }
 #endif
@@ -2446,7 +2506,7 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
                 connect_pending = false;
                 break;
             }
-            c->psvr2_wake_pending = false;
+            psvr2_state_reset((unsigned) (c - controllers));
             switch_handshake_abort((unsigned) (c - controllers));
             if (status != ERROR_CODE_SUCCESS){
                 WMR_LOGW("pair", "%s HID connection failed: %s (0x%02x)",
@@ -2517,6 +2577,46 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
             if (status == HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL && report_len)
                 printf_hexdump(hid_subevent_get_report_response_get_report(packet), report_len);
 #endif
+#if WMR_CFG_PSVR2_WAKE
+            if (c && c->model == WMR_MODEL_PSVR2){
+                unsigned hand = (unsigned) (c - controllers);
+                if (!psvr2_cal_active[hand]) break;
+                if (status != HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL){
+                    WMR_LOGW("psvr2", "%s calibration GET_REPORT failed: %s (0x%02x)",
+                             c->name, hid_handshake_text(status), status);
+                    psvr2_schedule_next(c, hand);
+                    break;
+                }
+                const uint8_t *report =
+                    hid_subevent_get_report_response_get_report(packet);
+                wmr_psvr2_cal_chunk_result_t result =
+                    wmr_psvr2_calibration_chunk(hand, report, report_len);
+                switch (result){
+                    case WMR_PSVR2_CAL_CHUNK_COMPLETE: {
+                        const wmr_psvr2_calibration_t *cal =
+                            wmr_psvr2_get_calibration(hand);
+                        if (cal && cal->valid)
+                            WMR_LOGI("psvr2", "%s calibration parsed; calibrated decode enabled",
+                                     c->name);
+                        else
+                            WMR_LOGW("psvr2", "%s calibration parsed but unusable; "
+                                     "using default scales", c->name);
+                        psvr2_cal_active[hand] = false;
+                        break;
+                    }
+                    case WMR_PSVR2_CAL_CHUNK_STORED:
+                        WMR_LOGI("psvr2", "%s calibration part stored; reading the other part",
+                                 c->name);
+                        psvr2_schedule_next(c, hand);
+                        break;
+                    default:
+                        WMR_LOGW("psvr2", "%s calibration response invalid "
+                                 "(id/length/CRC/part); retrying", c->name);
+                        psvr2_schedule_next(c, hand);
+                        break;
+                }
+            }
+#endif
             break;
         }
         case HID_SUBEVENT_REPORT:
@@ -2550,7 +2650,7 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
             c = controller_for_cid(cid);
             if (!c) break;
             wmr_linkwait_finish(&linkwait[(unsigned) (c - controllers)]);
-            c->psvr2_wake_pending = false;
+            psvr2_state_reset((unsigned) (c - controllers));
             switch_handshake_abort((unsigned) (c - controllers));
             /* A Switch calibration blob belongs to the controller that produced it. */
             if (c->model == WMR_MODEL_SWITCH)

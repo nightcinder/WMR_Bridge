@@ -266,9 +266,13 @@ void hid_host_decline_connection(uint16_t hid_cid){
 }
 
 uint8_t hid_host_send_get_report(uint16_t hid_cid, uint8_t report_type, uint8_t report_id){
-    (void) hid_cid;
-    (void) report_type;
-    (void) report_id;
+    if (ctrl_stub.hid_get_report_calls < CTRL_STUB_MAX_CALLS){
+        unsigned i = ctrl_stub.hid_get_report_calls;
+        ctrl_stub.hid_get_report_cids[i] = hid_cid;
+        ctrl_stub.hid_get_report_types[i] = report_type;
+        ctrl_stub.hid_get_report_ids[i] = report_id;
+    }
+    ctrl_stub.hid_get_report_calls++;
     return ERROR_CODE_SUCCESS;
 }
 
@@ -387,6 +391,13 @@ void ctrl_stub_set_addresses(bool left_valid, const uint8_t left[6],
     }
     wmr_addr_record_pack(&r, ctrl_stub.tlv_record);
     ctrl_stub.tlv_has_record = true;
+}
+
+void ctrl_stub_set_model(unsigned hand, wmr_model_t model){
+    if (hand >= WMR_NUM_CONTROLLERS) return;
+    unsigned shift = 2u * hand;
+    ctrl_stub.tlv_record[14] = (uint8_t) ((ctrl_stub.tlv_record[14] & ~(0x3u << shift)) |
+                                         (((unsigned) model & 0x3u) << shift));
 }
 
 void ctrl_stub_emit_hid(uint8_t *packet, uint16_t size){

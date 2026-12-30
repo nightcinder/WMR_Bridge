@@ -50,6 +50,24 @@ This file records what each release contains; hardware evidence stays in
   controller disconnect and when all hands expire. Host-tested only (no Pi
   hardware run).
 
+### Firmware
+
+- **PSVR2 decoder: CRC-32 check and Feature `0x05` calibration (host-tested only).**
+  A PSVR2 `0x31` frame now has its trailing CRC-32 checked (Monado seed `0xA1`,
+  74 report bytes before the little-endian CRC); a malformed or CRC-mismatched
+  frame is counted in `dec_err` instead of becoming a sample. The bridge reads
+  the two Feature Report `0x05` calibration parts (IDs `0x00` and `0x81`, CRC
+  seed `0xA3`) with a deferred follow-up read bounded by
+  `WMR_CFG_PSVR2_CAL_MAX_READS`, parses Monado's gyro/accel bias and scale
+  fields (`parse_pssense_calibration`), and applies them to FF12/FF14 with the
+  `CALIBRATED` flag set; an incomplete, invalid or unusable calibration falls
+  back to the documented default scales with the flag clear. Calibration state
+  is cleared on connect/disconnect, and `WMR_CFG_PSVR2_WAKE=0` disables the
+  reads. Constants and math are cited to Monado's `pssense_protocol.h` and
+  `pssense_driver.c` in `src/wmr_psvr2.{h,c}` and `docs/PSVR2.md`. Host tests
+  added in `tests/test_psvr2.c` and `tests/test_controller.c`; never run on a
+  PSVR2 controller.
+
 ## 0.3.28 — 2026-11-26
 
 The first full release of the 0.3.28 line, cut from `main` on top of

@@ -200,9 +200,14 @@ bool wmr_decoded_from_switch_frame(const wmr_frame_t *frame, uint8_t out[WMR_DEC
 
 /* Offsets are into the frame as captured (frame[0] = 0xA1, frame[1] = report
  * ID), so one is added to Monado's pssense_input_report offsets. The public
- * layout and scales follow Monado's pssense driver:
+ * layout, default scales and calibrated decode follow Monado's pssense driver:
+ *   src/xrt/drivers/pssense/pssense_protocol.h (pssense_input_report_common,
+ *   pssense_calibration_data)
  *   src/xrt/drivers/pssense/pssense_driver.c (PSSENSE_GYRO_SCALE_DEG,
- *   PSSENSE_ACCEL_SCALE). See docs/PSVR2.md. */
+ *   PSSENSE_ACCEL_SCALE, parse_pssense_calibration, pssense_update_fusion)
+ * See docs/PSVR2.md. Default scales are used until a valid Feature 0x05
+ * calibration has been parsed; then values are (raw - bias) * scale and the
+ * CALIBRATED flag is set. */
 #define PSVR2_OFF_STICK_X       3
 #define PSVR2_OFF_STICK_Y       4
 #define PSVR2_OFF_TRIGGER       5
@@ -213,7 +218,8 @@ bool wmr_decoded_from_switch_frame(const wmr_frame_t *frame, uint8_t out[WMR_DEC
 #define PSVR2_OFF_TEMPERATURE   34
 #define PSVR2_OFF_BATTERY       44      /* raw: high nibble charge state, low nibble level */
 
-/* 180/1024 degrees per raw count, converted to rad/s: pi/1024. */
+/* Default (uncalibrated) scales. 180/1024 degrees per raw count, converted to
+ * rad/s: pi/1024. */
 static const float psvr2_gyro_scale = 3.14159265358979323846f / 1024.0f;
 /* +-32768 counts covers +-8 g. */
 static const float psvr2_accel_scale = 9.80665f / 4096.0f;
@@ -230,17 +236,28 @@ bool wmr_decoded_from_psvr2_frame(const wmr_frame_t *frame, uint8_t out[WMR_DECO
     if (!frame || !out || frame->hand >= 2 ||
         frame->length != WMR_PSVR2_INPUT_FRAME_MAX) return false;
     if (!wmr_psvr2_is_input_report(frame->data, frame->length)) return false;
+    if (!wmr_psvr2_input_crc_ok(frame->data, frame->length)) return false;
 
     const uint8_t *f = frame->data;
+    const wmr_psvr2_calibration_t *cal = wmr_psvr2_get_calibration(frame->hand);
+    const bool calibrated = cal != NULL && cal->valid;
     wmr_decoded_t record;
     memset(&record, 0, sizeof(record));
     record.hand = frame->hand;
     record.sequence = frame->sequence;
     record.rx_time_us = frame->rx_time_us;
     record.device_ticks = psvr2_ticks_to_100ns(get32(f + PSVR2_OFF_IMU_TICKS));
+    if (calibrated) record.flags |= WMR_DECODED_FLAG_CALIBRATED;
     for (unsigned i = 0; i < 3; i++){
-        record.gyro[i] = (float) get_s16(f + PSVR2_OFF_GYRO + 2 * i) * psvr2_gyro_scale;
-        record.accel[i] = (float) get_s16(f + PSVR2_OFF_ACCEL + 2 * i) * psvr2_accel_scale;
+        float gyro_raw = (float) get_s16(f + PSVR2_OFF_GYRO + 2 * i);
+        float accel_raw = (float) get_s16(f + PSVR2_OFF_ACCEL + 2 * i);
+        if (calibrated) {
+            record.gyro[i] = (gyro_raw - (float) cal->gyro_bias[i]) * cal->gyro_scale[i];
+            record.accel[i] = (accel_raw - cal->accel_bias[i]) * cal->accel_scale[i];
+        } else {
+            record.gyro[i] = gyro_raw * psvr2_gyro_scale;
+            record.accel[i] = accel_raw * psvr2_accel_scale;
+        }
     }
     record.temperature_raw = (int16_t) f[PSVR2_OFF_TEMPERATURE];
     record.stick[0] = to_q15(((float) f[PSVR2_OFF_STICK_X] - 128.0f) / 128.0f);

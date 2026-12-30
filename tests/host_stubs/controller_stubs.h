@@ -69,6 +69,11 @@ typedef struct {
     unsigned hid_decline_calls;
     uint16_t hid_decline_cids[CTRL_STUB_MAX_CALLS];
 
+    unsigned hid_get_report_calls;
+    uint16_t hid_get_report_cids[CTRL_STUB_MAX_CALLS];
+    uint8_t  hid_get_report_types[CTRL_STUB_MAX_CALLS];
+    uint8_t  hid_get_report_ids[CTRL_STUB_MAX_CALLS];
+
     unsigned inquiry_start_calls;
     unsigned inquiry_stop_calls;
 
@@ -90,6 +95,7 @@ extern ctrl_stub_state_t ctrl_stub;
 void ctrl_stub_reset(void);
 void ctrl_stub_set_addresses(bool left_valid, const uint8_t left[6],
                              bool right_valid, const uint8_t right[6]);
+void ctrl_stub_set_model(unsigned hand, wmr_model_t model);
 
 void ctrl_stub_advance_ms(uint32_t ms);
 void ctrl_stub_capture_begin(void);

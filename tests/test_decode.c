@@ -422,6 +422,15 @@ static void psvr2_put32(uint8_t *p, uint32_t v){
     for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t) (v >> (8 * i));
 }
 
+/* Seal bytes 75..78 with the CRC Monado checks: seed 0xA1 over the 74 report bytes
+ * after the bridge's A1 header (pssense_driver.c pssense_handle_read). */
+static void psvr2_seal_crc(uint8_t *f){
+    uint8_t seed = WMR_PSVR2_INPUT_CRC_SEED;
+    uint32_t crc = wmr_psvr2_crc32(0, &seed, 1);
+    crc = wmr_psvr2_crc32(crc, f + 1, WMR_PSVR2_INPUT_CRC_BODY);
+    psvr2_put32(f + WMR_PSVR2_INPUT_CRC_OFFSET, crc);
+}
+
 static void psvr2_frame(uint8_t *f, uint8_t hand){
     memset(f, 0, WMR_PSVR2_INPUT_FRAME_MAX);
     f[0] = WMR_PSVR2_HID_HEADER;
@@ -441,6 +450,7 @@ static void psvr2_frame(uint8_t *f, uint8_t hand){
     psvr2_put32(f + 30, 1000);            /* IMU ticks: 333 ns each */
     f[34] = 42;                           /* temperature */
     f[44] = 0x65;                         /* battery state byte */
+    psvr2_seal_crc(f);
 }
 
 static void test_psvr2_decode(void){
@@ -481,6 +491,19 @@ static void test_psvr2_decode(void){
     CHECK(wmr_decoded_from_frame(&frame, record));
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));
     CHECK(d.buttons == (WMR_BTN_HOME | WMR_BTN_MENU | WMR_BTN_SQUEEZE | WMR_BTN_THUMBSTICK_CLICK));
+
+    /* CRC-32 covers frame bytes 0..74; a corrupt payload or CRC is rejected. */
+    CHECK(wmr_psvr2_input_crc_ok(f, sizeof(f)));
+    psvr2_frame(f, WMR_HAND_LEFT);
+    f[20] ^= 0x01u;
+    memcpy(frame.data, f, sizeof(f));
+    CHECK(!wmr_psvr2_input_crc_ok(f, sizeof(f)));
+    CHECK(!wmr_decoded_from_frame(&frame, record));
+    psvr2_frame(f, WMR_HAND_LEFT);
+    f[WMR_PSVR2_INPUT_CRC_OFFSET] ^= 0x01u;
+    memcpy(frame.data, f, sizeof(f));
+    CHECK(!wmr_decoded_from_frame(&frame, record));
+    psvr2_frame(frame.data, WMR_HAND_LEFT);
 
     /* Shape and report-ID checks. */
     frame.hand = WMR_HAND_LEFT;

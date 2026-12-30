@@ -54,6 +54,7 @@
 #include "controller_stubs.h"
 #include "wmr_config.h"
 #include "wmr_controller.h"
+#include "wmr_psvr2.h"
 
 static int checks, failures;
 
@@ -138,12 +139,30 @@ static void emit_hid_closed(uint16_t cid){
     ctrl_stub_emit_hid(pkt, sizeof(pkt));
 }
 
+#if WMR_CFG_PSVR2_WAKE
+static void emit_get_report_response(uint16_t cid, uint8_t status,
+                                     const uint8_t *report, uint16_t len){
+    uint8_t pkt[8 + 64];
+    memset(pkt, 0, sizeof(pkt));
+    if (len > sizeof(pkt) - 8) len = (uint16_t) (sizeof(pkt) - 8);
+    pkt[0] = HCI_EVENT_HID_META;
+    pkt[1] = (uint8_t) (6 + len);
+    pkt[2] = HID_SUBEVENT_GET_REPORT_RESPONSE;
+    put_u16(&pkt[3], cid);
+    pkt[5] = status;
+    put_u16(&pkt[6], len);
+    if (report && len) memcpy(&pkt[8], report, len);
+    ctrl_stub_emit_hid(pkt, (uint16_t) (8 + len));
+}
+#endif
+
 static void emit_inquiry_complete(void){
     uint8_t pkt[3] = {GAP_EVENT_INQUIRY_COMPLETE, 1, ERROR_CODE_SUCCESS};
     wmr_controller_on_hci_event(pkt, sizeof(pkt));
 }
 
 static void clear_counters(void){
+    ctrl_stub.hid_get_report_calls = 0;
     ctrl_stub.gap_disconnect_calls = 0;
     ctrl_stub.hid_connect_calls = 0;
     ctrl_stub.hid_disconnect_calls = 0;
@@ -489,6 +508,98 @@ static void test_disconnect_during_connect_releases_attempt(void){
     emit_hid_closed(42);
 }
 
+#if WMR_CFG_PSVR2_WAKE
+static void psvr2_put16(uint8_t *p, int value){
+    uint16_t v = (uint16_t) (int16_t) value;
+    p[0] = (uint8_t) (v & 0xFFu);
+    p[1] = (uint8_t) (v >> 8);
+}
+
+static void psvr2_put32(uint8_t *p, uint32_t v){
+    for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t) (v >> (8 * i));
+}
+
+static void psvr2_calibration_data(uint8_t data[WMR_PSVR2_CAL_DATA_SIZE]){
+    memset(data, 0, WMR_PSVR2_CAL_DATA_SIZE);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_ACCEL_PLUS_X, 4096);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_ACCEL_MINUS_X, -4096);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_ACCEL_PLUS_Y, 4096);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_ACCEL_MINUS_Y, -4096);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_ACCEL_PLUS_Z, 4096);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_ACCEL_MINUS_Z, -4096);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_BIAS_X, 10);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_BIAS_Y, 20);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_BIAS_Z, 30);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_PLUS_X, 110);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_MINUS_X, -90);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_PLUS_Y, 120);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_MINUS_Y, -80);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_PLUS_Z, 130);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_MINUS_Z, -70);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_SPEED_REF1, 180);
+    psvr2_put16(data + WMR_PSVR2_CAL_OFF_GYRO_SPEED_REF2, 180);
+}
+
+static void psvr2_feature_report(uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE],
+                                 uint8_t part, const uint8_t *chunk){
+    memset(report, 0, WMR_PSVR2_FEATURE_REPORT_SIZE);
+    report[0] = WMR_PSVR2_CAL_FEATURE_ID;
+    report[1] = part;
+    memcpy(report + 2, chunk, WMR_PSVR2_CAL_CHUNK_SIZE);
+    uint8_t seed = WMR_PSVR2_FEATURE_CRC_SEED;
+    uint32_t crc = wmr_psvr2_crc32(0, &seed, 1);
+    crc = wmr_psvr2_crc32(crc, report, WMR_PSVR2_FEATURE_CRC_OFFSET);
+    psvr2_put32(report + WMR_PSVR2_FEATURE_CRC_OFFSET, crc);
+}
+
+static void test_psvr2_calibration_sequence(void){
+    printf("controller: PSVR2 Feature 0x05 reads both calibration parts\n");
+    clear_counters();
+    ctrl_stub_set_addresses(true, LEFT_ADDR, true, RIGHT_ADDR);
+    ctrl_stub_set_model(WMR_HAND_RIGHT, WMR_MODEL_PSVR2);
+    emit_stack_working();
+    ctrl_stub.hid_get_report_calls = 0;
+    ctrl_stub.hid_next_cid = 60;
+    wmr_psvr2_calibration_reset(WMR_HAND_RIGHT);
+
+    open_incoming_hand(RIGHT_ADDR, 0x00a0, 20);
+    CHECK(ctrl_stub.hid_get_report_calls == 0);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    CHECK(ctrl_stub.hid_get_report_cids[0] == 20);
+    CHECK(ctrl_stub.hid_get_report_types[0] == HID_REPORT_TYPE_FEATURE);
+    CHECK(ctrl_stub.hid_get_report_ids[0] == WMR_PSVR2_CAL_FEATURE_ID);
+
+    uint8_t data[WMR_PSVR2_CAL_DATA_SIZE];
+    uint8_t report[WMR_PSVR2_FEATURE_REPORT_SIZE];
+    psvr2_calibration_data(data);
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_1, data);
+    emit_get_report_response(20, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    /* The follow-up GET_REPORT is deferred: BTstack has not restored ESTABLISHED
+     * inside the response callback, so nothing is sent synchronously. */
+    CHECK(ctrl_stub.hid_get_report_calls == 1);
+    CHECK(!wmr_psvr2_get_calibration(WMR_HAND_RIGHT)->valid);
+    ctrl_stub_advance_ms(WMR_CFG_PSVR2_CAL_DELAY_MS);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);
+    CHECK(ctrl_stub.hid_get_report_ids[1] == WMR_PSVR2_CAL_FEATURE_ID);
+
+    psvr2_feature_report(report, WMR_PSVR2_CAL_PART_ID_2, data + WMR_PSVR2_CAL_CHUNK_SIZE);
+    emit_get_report_response(20, HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL, report,
+                             sizeof(report));
+    const wmr_psvr2_calibration_t *cal = wmr_psvr2_get_calibration(WMR_HAND_RIGHT);
+    CHECK(cal && cal->valid);
+    CHECK(cal && cal->gyro_bias[0] == 10);
+    ctrl_stub_advance_ms(500);
+    CHECK(ctrl_stub.hid_get_report_calls == 2);   /* complete: no further reads */
+
+    /* A reconnect clears the parsed calibration for the hand. */
+    emit_hid_closed(20);
+    CHECK(!wmr_psvr2_get_calibration(WMR_HAND_RIGHT)->valid);
+    emit_acl_disconnected(0x00a0, ERROR_CODE_SUCCESS, 0x16);
+}
+#endif
+
 int main(void){
     ctrl_stub_reset();
     ctrl_stub_set_addresses(true, LEFT_ADDR, false, NULL);
@@ -512,6 +623,9 @@ int main(void){
     test_manual_disconnect_acl_closes_before_hid_close();
     test_voluntary_hid_close_allows_immediate_reopen();
     test_disconnect_during_connect_releases_attempt();
+#if WMR_CFG_PSVR2_WAKE
+    test_psvr2_calibration_sequence();
+#endif
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
