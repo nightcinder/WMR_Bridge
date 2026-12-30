@@ -108,7 +108,9 @@ bool wmr_decoded_mtu_ok(uint16_t att_mtu);
 bool wmr_decoded_decimate_keep(uint32_t sequence, unsigned n);
 
 /* Decode a queued raw frame into a packed FF12 record through the controller
- * driver table. Uses frame->hand, frame->sequence and frame->rx_time_us.
+ * driver table. Uses frame->hand, frame->sequence, frame->rx_time_us and, for
+ * PSVR2, the device_ticks stamped when the frame arrived
+ * (wmr_psvr2_stamp_frame_ticks); an unstamped PSVR2 frame is rejected.
  * Returns false (out untouched) if no driver accepts the frame or the model's
  * decoder rejects it. The CALIBRATED flag stays 0. */
 bool wmr_decoded_from_frame(const wmr_frame_t *frame, uint8_t out[WMR_DECODED_SIZE]);

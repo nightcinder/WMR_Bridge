@@ -52,6 +52,7 @@
 #include "wmr_linkdiag.h"
 #include "wmr_linkwait.h"
 #include "wmr_log.h"
+#include "wmr_psvr2.h"
 #include "wmr_switch.h"
 #include "wmr_transport.h"
 
@@ -68,7 +69,6 @@ typedef struct {
     bool        encrypted;            /* the current ACL link is encrypted */
     bool        connected;
     bool        descriptor_available;
-    bool        psvr2_wake_pending;   /* wake timer armed for this hand */
     uint32_t    idle_power_off_ms;    /* idle power-off time; 0 = no cooldown running */
     unsigned long reports;
     unsigned long other_reports;   /* neither input nor config reports: not forwarded */
@@ -845,48 +845,165 @@ static void print_addresses(void){
 static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
                                uint8_t *packet, uint16_t size);
 
+/* Per-connection Feature 0x05 read state. The first read wakes the controller; a
+ * successful response carries one half of the calibration block and asks for the other
+ * half (wmr_psvr2_calibration_chunk). Resetting on connection open/close also drops the
+ * parsed calibration and the per-hand tick unwrap so a different controller on the same
+ * hand never uses old state. */
+static uint8_t psvr2_cal_attempts[WMR_NUM_CONTROLLERS];
+static bool psvr2_cal_active[WMR_NUM_CONTROLLERS];
+
 #if WMR_CFG_PSVR2_WAKE
-static btstack_timer_source_t psvr2_wake_timer;
-static void psvr2_wake_timer_fire(btstack_timer_source_t *timer);
+/* Each hand has its own read timer and response deadline timer. A follow-up read on
+ * one hand must never restart or fire the other hand's wake delay. */
+typedef struct {
+    btstack_timer_source_t read_timer;
+    btstack_timer_source_t response_timer;
+    bool read_armed;
+    bool response_armed;
+} psvr2_timer_state_t;
+
+static psvr2_timer_state_t psvr2_timers[WMR_NUM_CONTROLLERS];
+
+static void psvr2_timers_cancel(unsigned hand){
+    if (hand >= WMR_NUM_CONTROLLERS) return;
+    if (psvr2_timers[hand].read_armed){
+        btstack_run_loop_remove_timer(&psvr2_timers[hand].read_timer);
+        psvr2_timers[hand].read_armed = false;
+    }
+    if (psvr2_timers[hand].response_armed){
+        btstack_run_loop_remove_timer(&psvr2_timers[hand].response_timer);
+        psvr2_timers[hand].response_armed = false;
+    }
+}
+#else
+static void psvr2_timers_cancel(unsigned hand){
+    (void) hand;
+}
+#endif
+
+static void psvr2_state_reset(unsigned hand){
+    if (hand >= WMR_NUM_CONTROLLERS) return;
+    psvr2_cal_active[hand] = false;
+    psvr2_cal_attempts[hand] = 0;
+    psvr2_timers_cancel(hand);
+    wmr_psvr2_calibration_reset(hand);
+    wmr_psvr2_ticks_reset(hand);
+}
+
+#if WMR_CFG_PSVR2_WAKE
+static void psvr2_read_timer_fire(btstack_timer_source_t *timer);
+static void psvr2_response_timer_fire(btstack_timer_source_t *timer);
 
 /* PSVR2 Sense controllers stay silent until the host reads HID Feature Report 0x05 over
  * the control channel. Do not send it from inside DESCRIPTOR_AVAILABLE: on an incoming
  * or reconnect link BTstack still has SET_PROTOCOL(report) queued, and starting a
  * control-channel transaction there skips it. A short delay lets SET_PROTOCOL finish
- * first, and works the same for outgoing links (which do not send it). One attempt per
- * connection; the response is logged by HID_SUBEVENT_GET_REPORT_RESPONSE. Unverified on
- * hardware (wmr_psvr2.h, docs/PSVR2.md). */
-static void psvr2_wake(controller_t *c, uint8_t feature_id){
+ * first, and works the same for outgoing links (which do not send it).
+ *
+ * The same Feature Report read also returns the two-part calibration block (Monado's
+ * pssense_get_calibration_data reads Feature 0x05 twice, part IDs 0 and 0x81). The next
+ * read cannot be sent from HID_SUBEVENT_GET_REPORT_RESPONSE: BTstack restores
+ * HID_HOST_CONNECTION_ESTABLISHED only after that callback returns, and
+ * hid_host_send_get_report() rejects the call until then. Each hand therefore has its
+ * own read timer for its wake delay and follow-up reads, and its own response deadline
+ * (WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS). BTstack has no GET_REPORT timeout and would stay
+ * in W4_GET_REPORT_RESPONSE, so when the deadline fires the hand logs a warning and
+ * does not resend, but keeps the read sequence active so a late valid response is still
+ * accepted and can complete calibration. A response that never arrives leaves the hand
+ * on the default uncalibrated scales; connection close/open cancels timers and resets
+ * the sequence. Reads and retries are bounded per connection; an invalid, failed or
+ * unusable read falls back to the default scales. Unverified on hardware
+ * (wmr_psvr2.h, docs/PSVR2.md). */
+static void psvr2_arm(controller_t *c, uint32_t delay_ms, bool wake){
+    unsigned hand = (unsigned) (c - controllers);
+    if (psvr2_timers[hand].read_armed)
+        btstack_run_loop_remove_timer(&psvr2_timers[hand].read_timer);
+    psvr2_timers[hand].read_armed = true;
+    btstack_run_loop_set_timer(&psvr2_timers[hand].read_timer, delay_ms);
+    btstack_run_loop_add_timer(&psvr2_timers[hand].read_timer);
+    WMR_LOGI("psvr2", "%s %s scheduled in %u ms",
+             c->name, wake ? "wake" : "calibration read", (unsigned) delay_ms);
+}
+
+static bool psvr2_request(controller_t *c, uint8_t feature_id, bool wake){
+    unsigned hand = (unsigned) (c - controllers);
     uint8_t status = hid_host_send_get_report(c->cid, HID_REPORT_TYPE_FEATURE, feature_id);
-    WMR_LOGI("psvr2", "%s wake request: GET_REPORT feature 0x%02x, status=%s (0x%02x)",
-             c->name, feature_id, pair_status_text(status), status);
-    if (status != ERROR_CODE_SUCCESS)
-        WMR_LOGW("psvr2", "%s wake request refused; reconnect (l/r) to try again", c->name);
+    if (wake){
+        WMR_LOGI("psvr2", "%s wake request: GET_REPORT feature 0x%02x, status=%s (0x%02x)",
+                 c->name, feature_id, pair_status_text(status), status);
+    } else {
+        WMR_LOGI("psvr2", "%s calibration read: GET_REPORT feature 0x%02x, status=%s (0x%02x)",
+                 c->name, feature_id, pair_status_text(status), status);
+    }
+    if (status != ERROR_CODE_SUCCESS){
+        WMR_LOGW("psvr2", "%s Feature 0x%02x request refused; using default scales until reconnect",
+                 c->name, feature_id);
+        return false;
+    }
+    if (psvr2_timers[hand].response_armed)
+        btstack_run_loop_remove_timer(&psvr2_timers[hand].response_timer);
+    psvr2_timers[hand].response_armed = true;
+    btstack_run_loop_set_timer(&psvr2_timers[hand].response_timer,
+                               WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS);
+    btstack_run_loop_add_timer(&psvr2_timers[hand].response_timer);
+    return true;
 }
 
 static void psvr2_wake_arm(controller_t *c){
-    c->psvr2_wake_pending = true;
-    /* Restart on every arm: both hands can become ready inside one delay window, and a
-     * shared timer that kept its original deadline would give the second hand a much
-     * shorter delay (possibly none) before its GET_REPORT. */
-    btstack_run_loop_remove_timer(&psvr2_wake_timer);
-    btstack_run_loop_set_timer(&psvr2_wake_timer, WMR_CFG_PSVR2_WAKE_DELAY_MS);
-    btstack_run_loop_add_timer(&psvr2_wake_timer);
-    WMR_LOGI("psvr2", "%s wake scheduled in %u ms",
-             c->name, (unsigned) WMR_CFG_PSVR2_WAKE_DELAY_MS);
+    unsigned hand = (unsigned) (c - controllers);
+    psvr2_cal_active[hand] = true;
+    psvr2_cal_attempts[hand] = 0;
+    psvr2_arm(c, WMR_CFG_PSVR2_WAKE_DELAY_MS, true);
 }
 
-static void psvr2_wake_timer_fire(btstack_timer_source_t *timer){
-    (void) timer;
-    for (unsigned i = 0; i < WMR_NUM_CONTROLLERS; i++){
-        controller_t *c = &controllers[i];
-        if (!c->psvr2_wake_pending) continue;
-        c->psvr2_wake_pending = false;
-        if (!c->cid || !c->descriptor_available) continue;
-        const wmr_controller_driver_t *driver = wmr_controller_driver(c->model);
-        if (!driver || !driver->wake_feature_id) continue;
-        psvr2_wake(c, driver->wake_feature_id);
+/* Schedule the next Feature 0x05 read after a response, or stop when the bounded
+ * attempt budget is spent. Called from the HID event handler, never synchronously before
+ * the callback returns. */
+static void psvr2_schedule_next(controller_t *c, unsigned hand){
+    if (psvr2_cal_attempts[hand] >= WMR_CFG_PSVR2_CAL_MAX_READS){
+        WMR_LOGW("psvr2", "%s calibration incomplete after %u reads; using default scales",
+                 c->name, (unsigned) psvr2_cal_attempts[hand]);
+        psvr2_cal_active[hand] = false;
+        return;
     }
+    psvr2_arm(c, WMR_CFG_PSVR2_CAL_DELAY_MS, false);
+}
+
+static void psvr2_read_timer_fire(btstack_timer_source_t *timer){
+    controller_t *c = btstack_run_loop_get_timer_context(timer);
+    if (!c) return;
+    unsigned hand = (unsigned) (c - controllers);
+    psvr2_timers[hand].read_armed = false;
+    if (!c->cid || !c->descriptor_available) return;
+    if (!psvr2_cal_active[hand]) return;
+    const wmr_controller_driver_t *driver = wmr_controller_driver(c->model);
+    if (!driver || !driver->wake_feature_id) return;
+    if (psvr2_cal_attempts[hand] >= WMR_CFG_PSVR2_CAL_MAX_READS){
+        WMR_LOGW("psvr2", "%s calibration incomplete after %u reads; using default scales",
+                 c->name, (unsigned) psvr2_cal_attempts[hand]);
+        psvr2_cal_active[hand] = false;
+        return;
+    }
+    bool wake = psvr2_cal_attempts[hand] == 0;
+    psvr2_cal_attempts[hand]++;
+    if (!psvr2_request(c, driver->wake_feature_id, wake))
+        psvr2_cal_active[hand] = false;
+}
+
+static void psvr2_response_timer_fire(btstack_timer_source_t *timer){
+    controller_t *c = btstack_run_loop_get_timer_context(timer);
+    if (!c) return;
+    unsigned hand = (unsigned) (c - controllers);
+    psvr2_timers[hand].response_armed = false;
+    if (!psvr2_cal_active[hand]) return;
+    /* Only log: BTstack still waits for the response and would refuse a resend, but a
+     * late valid response is delivered to the HID handler and must still be parsed. */
+    WMR_LOGW("psvr2", "%s calibration GET_REPORT timed out after %u ms (attempt %u/%u); "
+             "no resend while BTstack waits, late response still accepted",
+             c->name, (unsigned) WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS,
+             (unsigned) psvr2_cal_attempts[hand],
+             (unsigned) WMR_CFG_PSVR2_CAL_MAX_READS);
 }
 #endif
 
@@ -1223,7 +1340,14 @@ void wmr_controller_init(wmr_report_sink_t sink){
     connect_watch_timer.process = connect_watch_fire;
     switch_timer.process = switch_timer_fire;
 #if WMR_CFG_PSVR2_WAKE
-    psvr2_wake_timer.process = psvr2_wake_timer_fire;
+    for (unsigned i = 0; i < WMR_NUM_CONTROLLERS; i++){
+        psvr2_timers[i].read_timer.process = psvr2_read_timer_fire;
+        btstack_run_loop_set_timer_context(&psvr2_timers[i].read_timer,
+                                           &controllers[i]);
+        psvr2_timers[i].response_timer.process = psvr2_response_timer_fire;
+        btstack_run_loop_set_timer_context(&psvr2_timers[i].response_timer,
+                                           &controllers[i]);
+    }
 #endif
 #if WMR_CFG_STAGGER_FIRST_HAND || WMR_CFG_TEST_LEVERS
     stagger_timer.process = stagger_timer_fire;
@@ -2446,7 +2570,7 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
                 connect_pending = false;
                 break;
             }
-            c->psvr2_wake_pending = false;
+            psvr2_state_reset((unsigned) (c - controllers));
             switch_handshake_abort((unsigned) (c - controllers));
             if (status != ERROR_CODE_SUCCESS){
                 WMR_LOGW("pair", "%s HID connection failed: %s (0x%02x)",
@@ -2517,6 +2641,50 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
             if (status == HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL && report_len)
                 printf_hexdump(hid_subevent_get_report_response_get_report(packet), report_len);
 #endif
+#if WMR_CFG_PSVR2_WAKE
+            if (c && c->model == WMR_MODEL_PSVR2){
+                unsigned hand = (unsigned) (c - controllers);
+                if (psvr2_timers[hand].response_armed){
+                    btstack_run_loop_remove_timer(&psvr2_timers[hand].response_timer);
+                    psvr2_timers[hand].response_armed = false;
+                }
+                if (!psvr2_cal_active[hand]) break;
+                if (status != HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL){
+                    WMR_LOGW("psvr2", "%s calibration GET_REPORT failed: %s (0x%02x)",
+                             c->name, hid_handshake_text(status), status);
+                    psvr2_schedule_next(c, hand);
+                    break;
+                }
+                const uint8_t *report =
+                    hid_subevent_get_report_response_get_report(packet);
+                wmr_psvr2_cal_chunk_result_t result =
+                    wmr_psvr2_calibration_chunk(hand, report, report_len);
+                switch (result){
+                    case WMR_PSVR2_CAL_CHUNK_COMPLETE: {
+                        const wmr_psvr2_calibration_t *cal =
+                            wmr_psvr2_get_calibration(hand);
+                        if (cal && cal->valid)
+                            WMR_LOGI("psvr2", "%s calibration parsed; calibrated decode enabled",
+                                     c->name);
+                        else
+                            WMR_LOGW("psvr2", "%s calibration parsed but unusable; "
+                                     "using default scales", c->name);
+                        psvr2_cal_active[hand] = false;
+                        break;
+                    }
+                    case WMR_PSVR2_CAL_CHUNK_STORED:
+                        WMR_LOGI("psvr2", "%s calibration part stored; reading the other part",
+                                 c->name);
+                        psvr2_schedule_next(c, hand);
+                        break;
+                    default:
+                        WMR_LOGW("psvr2", "%s calibration response invalid "
+                                 "(id/length/CRC/part); retrying", c->name);
+                        psvr2_schedule_next(c, hand);
+                        break;
+                }
+            }
+#endif
             break;
         }
         case HID_SUBEVENT_REPORT:
@@ -2550,7 +2718,7 @@ static void hid_packet_handler(uint8_t packet_type, uint16_t channel,
             c = controller_for_cid(cid);
             if (!c) break;
             wmr_linkwait_finish(&linkwait[(unsigned) (c - controllers)]);
-            c->psvr2_wake_pending = false;
+            psvr2_state_reset((unsigned) (c - controllers));
             switch_handshake_abort((unsigned) (c - controllers));
             /* A Switch calibration blob belongs to the controller that produced it. */
             if (c->model == WMR_MODEL_SWITCH)

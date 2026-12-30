@@ -5,7 +5,9 @@
  *
  * What this does NOT test: the BTstack callbacks, the GATT database, the pump itself
  * (att_server_notify, CAN_SEND_NOW) or anything on a radio. The "send error keeps the
- * records" and "hold timer" paths in wmr_transport.c are therefore unexercised here.
+ * records" and "hold timer" paths in wmr_transport.c are therefore unexercised here;
+ * test_psvr2_replay_after_failed_notify models the retry by decoding the same queued
+ * PSVR2 frames into a batch twice without popping them.
  */
 
 #include <stdio.h>
@@ -14,6 +16,7 @@
 #include "wmr_batch.h"
 #include "wmr_levers.h"
 #include "wmr_decoded.h"
+#include "wmr_psvr2.h"
 #include "wmr_queue.h"
 #include "wmr_stream_mode.h"
 
@@ -138,6 +141,82 @@ static void test_real_record(void){
     wmr_decoded_t d;
     CHECK(count == 1 && wmr_decoded_unpack(records, WMR_DECODED_SIZE, &d));
     CHECK(d.hand == 1 && d.sequence == 77 && d.rx_time_us == 123456 && d.device_ticks == 10000);
+}
+
+static void psvr2_put32(uint8_t *p, uint32_t v){
+    for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t) (v >> (8 * i));
+}
+
+static void make_psvr2_tick_frame(wmr_frame_t *f, uint8_t hand, uint32_t seq,
+                                  uint32_t ticks){
+    memset(f, 0, sizeof(*f));
+    f->hand = hand;
+    f->sequence = seq;
+    f->rx_time_us = 1000u * seq;
+    f->length = WMR_PSVR2_INPUT_FRAME_MAX;
+    uint8_t *d = f->data;
+    d[0] = WMR_PSVR2_HID_HEADER;
+    d[1] = WMR_PSVR2_INPUT_REPORT_ID;
+    d[3] = 192; d[4] = 64; d[5] = 200;
+    psvr2_put32(d + WMR_PSVR2_INPUT_OFF_IMU_TICKS, ticks);
+    uint8_t seed = WMR_PSVR2_INPUT_CRC_SEED;
+    uint32_t crc = wmr_psvr2_crc32(0, &seed, 1);
+    crc = wmr_psvr2_crc32(crc, d + 1, WMR_PSVR2_INPUT_CRC_BODY);
+    psvr2_put32(d + WMR_PSVR2_INPUT_CRC_OFFSET, crc);
+}
+
+static void test_psvr2_replay_after_failed_notify(void){
+    printf("PSVR2 device_ticks survive a batch decode retry\n");
+    static wmr_queue_t q;
+    wmr_queue_init(&q);
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
+    wmr_frame_t f;
+    static const uint32_t raw_ticks[3] = { 1000, 1300, 1600 };
+    static const uint32_t expected_ticks[3] = { 3333, 4333, 5333 };
+    for (unsigned i = 0; i < 3; i++){
+        make_psvr2_tick_frame(&f, WMR_HAND_LEFT, 100 + i, raw_ticks[i]);
+        CHECK(wmr_psvr2_stamp_frame_ticks(&f));
+        CHECK(wmr_queue_push(&q, &f));
+    }
+
+    /* pump_send_batch decodes queued frames into a batch and only pops after
+     * att_server_notify succeeds. If the notify fails it returns without
+     * popping, so the retry decodes the same frames again. */
+    wmr_batch_t first;
+    wmr_batch_init(&first, 9);
+    for (unsigned i = 0; i < 3; i++){
+        uint8_t rec[WMR_DECODED_SIZE];
+        wmr_decoded_t d;
+        CHECK(wmr_decoded_from_frame(wmr_queue_peek_at(&q, i), rec));
+        CHECK(wmr_decoded_unpack(rec, sizeof(rec), &d));
+        CHECK(d.device_ticks == expected_ticks[i]);
+        CHECK(wmr_batch_add(&first, rec));
+    }
+    CHECK(q.count == 3);                       /* failed notify did not pop */
+
+    wmr_batch_t retry;
+    wmr_batch_init(&retry, 9);
+    for (unsigned i = 0; i < 3; i++){
+        uint8_t rec[WMR_DECODED_SIZE];
+        wmr_decoded_t d;
+        CHECK(wmr_decoded_from_frame(wmr_queue_peek_at(&q, i), rec));
+        CHECK(wmr_decoded_unpack(rec, sizeof(rec), &d));
+        CHECK(d.device_ticks == expected_ticks[i]);
+        CHECK(wmr_batch_add(&retry, rec));
+    }
+    CHECK(wmr_batch_size(&first) == wmr_batch_size(&retry));
+    CHECK(memcmp(first.data, retry.data, wmr_batch_size(&first)) == 0);
+
+    /* A later frame continues from the last received tick, not from a replay. */
+    for (unsigned i = 0; i < 3; i++) wmr_queue_pop(&q);
+    make_psvr2_tick_frame(&f, WMR_HAND_LEFT, 103, 1900);
+    CHECK(wmr_psvr2_stamp_frame_ticks(&f));
+    uint8_t rec[WMR_DECODED_SIZE];
+    wmr_decoded_t d;
+    CHECK(wmr_decoded_from_frame(&f, rec));
+    CHECK(wmr_decoded_unpack(rec, sizeof(rec), &d));
+    CHECK(d.device_ticks == 6333);
+    wmr_psvr2_ticks_reset(WMR_HAND_LEFT);
 }
 
 static void test_flush_rule(void){
@@ -304,6 +383,7 @@ int main(void){
     test_sizes();
     test_golden();
     test_real_record();
+    test_psvr2_replay_after_failed_notify();
     test_flush_rule();
     test_exclusion();
     test_queue_behaviour();

@@ -342,6 +342,14 @@ static void test_psvr2_frame(void){
     CHECK(!wmr_psvr2_is_input_report(f.data, f.length));    /* a WMR report ID is not PSVR2 */
     f.data[1] = WMR_PSVR2_INPUT_REPORT_ID;
 
+    /* Seal the trailing CRC-32 the PSVR2 decoder checks (Monado pssense_handle_read:
+     * seed 0xA1 over the 74 report bytes after the bridge's A1 header). */
+    uint8_t seed = WMR_PSVR2_INPUT_CRC_SEED;
+    uint32_t crc = wmr_psvr2_crc32(0, &seed, 1);
+    crc = wmr_psvr2_crc32(crc, f.data + 1, WMR_PSVR2_INPUT_CRC_BODY);
+    for (unsigned i = 0; i < 4; i++)
+        f.data[WMR_PSVR2_INPUT_CRC_OFFSET + i] = (uint8_t) (crc >> (8 * i));
+
     static const uint16_t capacities[] = { 44, 244 };
     for (unsigned i = 0; i < sizeof(capacities) / sizeof(capacities[0]); i++){
         wmr_reassembler_t r;
@@ -353,8 +361,11 @@ static void test_psvr2_frame(void){
     }
 
     /* The decoded stream carries the PSVR2 report now: it must decode, not be
-     * rejected as a short WMR frame. */
+     * rejected as a short WMR frame. It is stamped once at receipt like the
+     * transport does before queueing. */
     uint8_t record[WMR_DECODED_SIZE];
+    wmr_psvr2_ticks_reset(WMR_HAND_RIGHT);
+    CHECK(wmr_psvr2_stamp_frame_ticks(&f));
     CHECK(wmr_decoded_from_frame(&f, record));
     wmr_decoded_t d;
     CHECK(wmr_decoded_unpack(record, sizeof(record), &d));

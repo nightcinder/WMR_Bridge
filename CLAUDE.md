@@ -81,8 +81,10 @@ PR which commands you did not run.
 - FF12/FF14 need a large enough ATT MTU (FF12 needs 59 or more, FF14 batching needs 61 or more;
   the app asks for 517). Every data characteristic refuses an unbonded central (LE Secure
   Connections, key size 16; FF16 is plaintext).
-- No filtering or calibration on the bridge. Records carry raw IMU values and `device_ticks`;
-  orientation fusion runs on the phone.
+- No filtering on the bridge and no FF13 calibration in firmware: FF11 is raw byte-for-byte;
+  FF12/FF14 apply the per-model decode (Switch factory calibration, PSVR2 CRC-32 plus Feature
+  `0x05` bias/scale when valid, default scales otherwise). WMR records carry raw sensor axes and
+  `device_ticks`; the phone applies FF13 calibration and runs orientation fusion.
 - Input frames: WMR 46 bytes (`A1 01`), PSVR2 79 bytes (`A1 31`), Switch 50 bytes (`A1 30`).
   One bounded FIFO of 256 frames, newest dropped and counted when full. Per-hand sequence numbers.
 - A golden-packet test (`tests/test_protocol.c`) pins the byte layout. FF10-FF17 payloads are

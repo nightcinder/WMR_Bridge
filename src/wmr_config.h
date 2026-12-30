@@ -252,7 +252,9 @@ static inline bool wmr_bridge_hand_enabled(int bridge_hands, int hand){
 #define WMR_CFG_PSVR2_WAKE         1
 #endif
 
-/* HID Feature Report read that wakes a PSVR2 Sense controller (unverified on hardware). */
+/* HID Feature Report read that wakes a PSVR2 Sense controller and returns one half of
+ * its calibration block (Monado pssense_protocol.h: CALIBRATION_DATA_FEATURE_REPORT_ID
+ * and CALIBRATION_DATA_PART_ID_1/_2; unverified on hardware). */
 #define WMR_PSVR2_WAKE_FEATURE_ID  0x05
 /* Delay between DESCRIPTOR_AVAILABLE and that read. On incoming/reconnect links BTstack
  * has SET_PROTOCOL(report) queued at descriptor time; starting GET_REPORT immediately
@@ -260,6 +262,26 @@ static inline bool wmr_bridge_hand_enabled(int bridge_hands, int hand){
  * send SET_PROTOCOL at all. */
 #ifndef WMR_CFG_PSVR2_WAKE_DELAY_MS
 #define WMR_CFG_PSVR2_WAKE_DELAY_MS 250
+#endif
+/* Delay before a follow-up Feature 0x05 read (the second calibration part, or a retry).
+ * BTstack marks the HID connection ESTABLISHED only after the GET_REPORT response
+ * callback returns, so the next hid_host_send_get_report() has to be scheduled, not
+ * called inside that callback. */
+#ifndef WMR_CFG_PSVR2_CAL_DELAY_MS
+#define WMR_CFG_PSVR2_CAL_DELAY_MS 50
+#endif
+/* Maximum Feature 0x05 GET_REPORT attempts per connection. Two successful reads (part
+ * IDs 0 and 0x81) complete the calibration; extra attempts retry a failed or invalid
+ * response. A hand that runs out keeps the default uncalibrated scales. */
+#ifndef WMR_CFG_PSVR2_CAL_MAX_READS
+#define WMR_CFG_PSVR2_CAL_MAX_READS 4
+#endif
+/* Response deadline for one Feature 0x05 GET_REPORT, per hand. BTstack at the pinned
+ * commit has no GET_REPORT timeout and stays in W4_GET_REPORT_RESPONSE, so if this
+ * expires the hand logs a warning and does not resend; the read sequence stays active so
+ * a late valid response is still parsed and can complete calibration. */
+#ifndef WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS
+#define WMR_CFG_PSVR2_RESPONSE_TIMEOUT_MS 1000
 #endif
 
 /* ---- Nintendo Switch Joy-Con / Pro controllers ------------------------- */
