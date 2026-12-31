@@ -348,6 +348,45 @@ static void test_timeouts(void){
     CHECK(host_hid.calls == before + 2);    /* both enable commands after a failure */
 }
 
+static void test_late_response_and_retry_duplicate(void){
+    printf("cfgmgr: late response then identical retry response still completes\n");
+    setup(WMR_HAND_LEFT);
+    start_read(WMR_HAND_LEFT);
+    CHECK(host_hid.calls == 1);
+    host_advance_ms(WMR_CFG_TIMEOUT_MS);        /* retry the first read request */
+    CHECK(host_hid.calls == 2);
+    CHECK(host_hid.last_report[2] == 0xFF && host_hid.last_report[5] == 0xFF);
+
+    uint8_t first[60], second[40];
+    for (unsigned i = 0; i < sizeof(first); i++) first[i] = (uint8_t) (i + 1);
+    for (unsigned i = 0; i < sizeof(second); i++) second[i] = (uint8_t) (100 + i);
+
+    /* The original request's answer arrives after the retry was sent. */
+    feed_response(WMR_HAND_LEFT, 0x02, 40, first, (uint8_t) sizeof(first));
+    const uint8_t *blob = NULL;
+    uint32_t total = 0;
+    CHECK(wmr_cfgmgr_get(WMR_HAND_LEFT, &blob, &total) == WMR_CFG_READING);
+    CHECK(host_hid.calls == 2);
+
+    /* The retry's identical answer must not fail the block or restart the spacing timer. */
+    host_advance_ms(WMR_CFG_SPACING_MS / 2);
+    feed_response(WMR_HAND_LEFT, 0x02, 40, first, (uint8_t) sizeof(first));
+    CHECK(wmr_cfgmgr_get(WMR_HAND_LEFT, &blob, &total) == WMR_CFG_READING);
+    CHECK(host_hid.calls == 2);
+    host_advance_ms(WMR_CFG_SPACING_MS / 2 - 1);
+    CHECK(host_hid.calls == 2);
+    host_advance_ms(1);
+    CHECK(host_hid.calls == 3);
+    CHECK(host_hid.last_report[2] == 40 && host_hid.last_report[3] == 0 &&
+          host_hid.last_report[4] == 0 && host_hid.last_report[5] == 0);
+
+    feed_response(WMR_HAND_LEFT, 0x02, 0, second, (uint8_t) sizeof(second));
+    CHECK(wmr_cfgmgr_get(WMR_HAND_LEFT, &blob, &total) == WMR_CFG_READY);
+    CHECK(total == 100);
+    CHECK(memcmp(blob, first, sizeof(first)) == 0);
+    CHECK(memcmp(blob + sizeof(first), second, sizeof(second)) == 0);
+}
+
 static void test_bad_responses_ignored(void){
     printf("cfgmgr: wrong block, wrong command and short reports change nothing\n");
     setup(WMR_HAND_LEFT);
@@ -455,6 +494,7 @@ int main(void){
     test_idle_poweroff();
     test_disconnect_mid_read();
     test_timeouts();
+    test_late_response_and_retry_duplicate();
     test_bad_responses_ignored();
     test_failures();
     test_send_error();
