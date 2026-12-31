@@ -302,7 +302,8 @@ developer can build uncommitted changes. The `commit` and `dirty` fields in
   source file missing from `integration/main-CMakeLists.txt`, for instance)
   without touching a board. A pull request that cannot change the image skips
   the build; the other events always build.
-- Tags `v*` additionally attach every file in `dist/` to the GitHub release and
+- Tags `v*` compile without the compiler cache, attach ten assets (see
+  [PI_BRIDGE.md](PI_BRIDGE.md)) to the GitHub release and
   deploy `dist/` to GitHub Pages, which updates the browser flasher. A tag with
   a suffix (`v0.1.0-rc1`) is published as a prerelease and is not offered as
   "Latest". A plain `v0.1.0` is. The tag name is also the version the firmware
@@ -319,8 +320,9 @@ The build job keeps the ESP-IDF ccache in the Actions cache
 the changed files, plus `esp_app_desc.c` (it carries the version): all
 three variants take 1 m 20 s instead of 5 m 45 s.
 A cache saved by a pull request is visible only to that pull request, so
-`firmware-cache.yml` runs the same three-variant build on `main` weekly (and on
-manual dispatch) to keep a cache every new pull request can restore. The
+pushes to `main` save one that every new pull request can restore, and
+`firmware-cache.yml` runs the same three-variant build weekly (and on manual
+dispatch) for quiet weeks. Tags never restore a cache. The
 compiler check must be `content`: the image reports a different nanosecond
 mtime for `xtensa-esp32-elf-gcc` in each container, and with the default
 `mtime` check every object misses even with the cache restored.

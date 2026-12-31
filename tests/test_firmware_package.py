@@ -673,8 +673,17 @@ def test_release_and_pages_use_the_container_build():
         check("- name: %s\n        if: github.event_name == 'pull_request'\n"
               % step in build,
               "'%s' is PR-only; a tag's pages job owns github-pages" % step)
+    check("- name: Check the Pages payload\n        "
+          "if: github.event_name == 'pull_request'\n" in build,
+          "the Pages payload check stays PR-only")
+    check("- name: Restore the compiler cache\n        "
+          "if: ${{ !startsWith(github.ref, 'refs/tags/v') }}\n" in build,
+          "release images are compiled without a restored cache")
     check("needs: [build, package]" in workflow,
           "the release waits for the firmware build")
+    pages = workflow.split("\n  pages:", 1)[1]
+    check("\n    needs: build\n" in pages,
+          "the Pages deploy waits for the firmware build")
 
 
 def test_package_job_rejects_tag_version_mismatch():

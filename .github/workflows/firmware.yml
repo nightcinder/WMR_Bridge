@@ -101,7 +101,10 @@ jobs:
       # commit), and a cache from an earlier commit is what makes the build
       # incremental. Include the IDF image tag in the key so a toolchain bump
       # starts from an empty cache instead of reusing incompatible objects.
+      # Not on a tag: release images compile from scratch, never from objects
+      # that another run left in the shared cache.
       - name: Restore the compiler cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/cache/restore@v6
         with:
           path: /var/cache/ccache
