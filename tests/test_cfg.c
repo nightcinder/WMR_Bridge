@@ -246,6 +246,14 @@ static void test_duplicate_chunk(void){
     CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
     CHECK(wmr_cfg_reader_on_response(&r, &p));
     CHECK(r.state == WMR_CFG_WAIT_MORE && r.got == 136 && r.retries == 0);
+
+    /* Retry after the second chunk: the replay tail starts at got - len, not 0. */
+    wmr_cfg_reader_on_timeout(&r);
+    CHECK(r.state == WMR_CFG_WAIT_MORE && r.got == 136 && r.retries == 1);
+    CHECK(!wmr_cfg_reader_on_response(&r, &p));
+    CHECK(r.state == WMR_CFG_WAIT_MORE && r.got == 136 && r.retries == 1);
+    CHECK(memcmp(buf, blob, 136) == 0);
+
     make_resp(resp, 2, 0, &blob[136], 32);
     CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
     CHECK(wmr_cfg_reader_on_response(&r, &p));
