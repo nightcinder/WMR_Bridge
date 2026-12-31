@@ -300,7 +300,7 @@ developer can build uncommitted changes. The `commit` and `dirty` fields in
   firmware in the `espressif/idf:v6.1` container on a GitHub-hosted runner and
   upload `dist/` as a workflow artifact. This catches integration breakage (a
   source file missing from `integration/main-CMakeLists.txt`, for instance)
-  without touching a board. A pull request that cannot change the image skips
+  without touching a board. A pull request that cannot change the image or the Pages payload skips
   the build; the other events always build.
 - Tags `v*` compile without the compiler cache, attach ten assets (see
   [PI_BRIDGE.md](PI_BRIDGE.md)) to the GitHub release and
@@ -335,7 +335,7 @@ git tag -a vX.Y.Z -m "WMR Bridge vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The release job writes `manifest.json` (and the single-hand
+The `build` job writes `manifest.json` (and the single-hand
 `manifest-left.json` / `manifest-right.json`) with `"version": "X.Y.Z"` (the
 leading `v` is stripped) and `build-info*.json` with the variant, flag values,
 source and toolchain commits. The same version is passed to ESP-IDF as
