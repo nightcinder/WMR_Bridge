@@ -13,8 +13,7 @@
 # schedule is the backstop for quiet weeks.
 #
 # The build itself is duplicated from firmware.yml on purpose: this job needs no
-# artifacts and no Pages check, and firmware.yml's dispatch semantics (native
-# build on the self-hosted runner) must not change.
+# artifacts and no Pages check.
 name: firmware-cache
 
 on:

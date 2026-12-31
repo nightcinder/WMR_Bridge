@@ -633,7 +633,7 @@ def test_pages_workflow_ships_pi_setup():
           "the Pages job fails when the Pi page or installer is missing")
     check("path: dist" in pages,
           "the Pages artifact is still the firmware output directory")
-    build_job = workflow.split("\n  build:", 1)[1].split("\n  build-liesa:", 1)[0]
+    build_job = workflow.split("\n  build:", 1)[1].split("\n  firmware:", 1)[0]
     check("Check the Pages payload" in build_job,
           "the PR firmware job verifies the Pages payload")
     for line in ("cp docs/flasher/index.html dist/index.html",
@@ -646,6 +646,35 @@ def test_pages_workflow_ships_pi_setup():
           "the PR firmware job builds the Pages artifact")
     check("pages-artifact/artifact.tar" in build_job,
           "the PR firmware job inspects the artifact deploy-pages downloads")
+
+
+def test_workflows_use_only_github_runners():
+    directory = os.path.join(HERE, "..", ".github", "workflows")
+    for name in sorted(os.listdir(directory)):
+        with open(os.path.join(directory, name), encoding="utf-8") as fh:
+            runners = [line.strip() for line in fh
+                       if line.strip().startswith("runs-on:")]
+        check(all(line.startswith("runs-on: ubuntu-") for line in runners),
+              "%s runs only on GitHub-hosted runners" % name)
+
+
+def test_release_and_pages_use_the_container_build():
+    path = os.path.join(HERE, "..", ".github", "workflows", "firmware.yml")
+    with open(path, encoding="utf-8") as fh:
+        workflow = fh.read()
+    changes = workflow.split("\n  changes:", 1)[1].split("\n  build:", 1)[0]
+    check("\n    if:" not in changes,
+          "`changes` is never skipped, so release and pages are not either")
+    build = workflow.split("\n  build:", 1)[1].split("\n  firmware:", 1)[0]
+    check("if: github.event_name != 'pull_request' || " in build,
+          "pushes, tags and manual runs always build")
+    for step in ("Build the Pages artifact", "Download the Pages artifact",
+                 "Verify the Pages artifact"):
+        check("- name: %s\n        if: github.event_name == 'pull_request'\n"
+              % step in build,
+              "'%s' is PR-only; a tag's pages job owns github-pages" % step)
+    check("needs: [build, package]" in workflow,
+          "the release waits for the firmware build")
 
 
 def test_package_job_rejects_tag_version_mismatch():
