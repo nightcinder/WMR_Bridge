@@ -52,6 +52,14 @@ This file records what each release contains; hardware evidence stays in
 
 ### Firmware
 
+- **FF13 config reader ignores a duplicate retry response (host-tested only).** A
+  250 ms timeout retries the same block-read address, so if the original answer
+  arrived late and was accepted, the retry's identical answer looked like an
+  inconsistent `blk_remain` and set the hand to `BLOCK_FAILED` until reconnect.
+  The reader now ignores an exact repeat of the chunk just accepted without
+  changing its state, bytes received or retry count, so the block read
+  continues. Host tests added in `tests/test_cfg.c` and `tests/test_cfgmgr.c`;
+  never run on controller hardware.
 - **PSVR2 decoder: CRC-32 check and Feature `0x05` calibration (host-tested only).**
   A PSVR2 `0x31` frame now has its trailing CRC-32 checked (Monado seed `0xA1`,
   74 report bytes before the little-endian CRC); a malformed or CRC-mismatched

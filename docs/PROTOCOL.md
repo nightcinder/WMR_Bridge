@@ -967,6 +967,10 @@ bytes, then 104 at offset 496). A hand that is not READY reads `total_len` 0,
   the buffer (hard cap 16384), is FAILED.
 - Each later response must satisfy `blk_remain == bytes_expected - bytes_received - len`.
   Any disagreement, or a zero-length response while bytes remain, is FAILED.
+- A repeat of the chunk just accepted (`blk_remain == bytes_expected - bytes_received`
+  and `len` bytes matching the tail of the received bytes) is ignored without changing the
+  state, bytes received or retry count. A timeout retry asks for the same address, so its
+  answer can repeat the original late response instead of advancing the block.
 - Responses for another block or command are ignored. Three retries after a 250 ms
   timeout, then FAILED. A consumed response resets the retry count.
 - Reports are classified by report ID in the HID handler (`0x01` input,

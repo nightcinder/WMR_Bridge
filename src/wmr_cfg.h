@@ -113,7 +113,7 @@ typedef struct {
     uint32_t cap;
     uint32_t total;             /* block size, known after the first response */
     uint32_t got;
-    uint8_t  retries;           /* consecutive timeouts or mismatches on the current request */
+    uint8_t  retries;           /* consecutive timeouts on the current request */
 } wmr_cfg_reader_t;
 
 void wmr_cfg_reader_init(wmr_cfg_reader_t *r, uint8_t *buf, uint32_t cap);
@@ -124,9 +124,12 @@ void wmr_cfg_reader_start(wmr_cfg_reader_t *r, uint8_t block);
 bool wmr_cfg_reader_request(const wmr_cfg_reader_t *r, uint8_t out[WMR_CFG_CMD_SIZE]);
 
 /* Feed a parsed response. Responses for another block or command are ignored (returns
- * false, no state change). A first response with total > min(cap, WMR_CFG_MAX_BLOCK), a
- * zero-length response while bytes remain, or a remain that disagrees with bytes received
- * fails the read. Returns true when the response was consumed. */
+ * false, no state change). A repeat of the chunk just accepted (same blk_remain as the
+ * bytes still expected and data matching the tail of buf) is also ignored with false and
+ * no state change, so the answer to a timeout retry cannot fail the block. A first response
+ * with total > min(cap, WMR_CFG_MAX_BLOCK), a zero-length response while bytes remain, or
+ * any other remain that disagrees with bytes received fails the read. Returns true when the
+ * response was consumed. */
 bool wmr_cfg_reader_on_response(wmr_cfg_reader_t *r, const wmr_cfg_response_t *resp);
 
 /* No response within WMR_CFG_TIMEOUT_MS: retry the same request, or FAILED after

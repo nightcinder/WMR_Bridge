@@ -220,6 +220,62 @@ static void test_reader(void){
     CHECK(r.state == WMR_CFG_FAILED);
 }
 
+static void test_duplicate_chunk(void){
+    printf("duplicate retry responses\n");
+    static uint8_t blob[168], buf[WMR_CFG_MAX_BLOCK], other[68];
+    for (unsigned i = 0; i < sizeof(blob); i++) blob[i] = (uint8_t) (i * 11 + 5);
+    uint8_t resp[WMR_CFG_RESP_SIZE];
+    wmr_cfg_response_t p;
+    wmr_cfg_reader_t r;
+
+    /* A late first answer moves to WAIT_MORE; the answer to the retry is the same chunk. */
+    wmr_cfg_reader_init(&r, buf, sizeof(buf));
+    wmr_cfg_reader_start(&r, 2);
+    make_resp(resp, 2, 100, blob, 68);
+    CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
+    CHECK(wmr_cfg_reader_on_response(&r, &p));
+    CHECK(r.state == WMR_CFG_WAIT_MORE && r.total == 168 && r.got == 68 && r.retries == 0);
+    wmr_cfg_reader_on_timeout(&r);                                   /* current request retried */
+    CHECK(r.state == WMR_CFG_WAIT_MORE && r.retries == 1);
+    CHECK(!wmr_cfg_reader_on_response(&r, &p));                      /* duplicate ignored */
+    CHECK(r.state == WMR_CFG_WAIT_MORE && r.total == 168 && r.got == 68 && r.retries == 1);
+    CHECK(memcmp(buf, blob, 68) == 0);
+
+    /* The read continues normally: the next two chunks complete the block. */
+    make_resp(resp, 2, 32, &blob[68], 68);
+    CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
+    CHECK(wmr_cfg_reader_on_response(&r, &p));
+    CHECK(r.state == WMR_CFG_WAIT_MORE && r.got == 136 && r.retries == 0);
+    make_resp(resp, 2, 0, &blob[136], 32);
+    CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
+    CHECK(wmr_cfg_reader_on_response(&r, &p));
+    CHECK(r.state == WMR_CFG_DONE && r.got == 168 && memcmp(buf, blob, sizeof(blob)) == 0);
+
+    /* Same remain and length but different data is still a controller mismatch. */
+    wmr_cfg_reader_init(&r, buf, sizeof(buf));
+    wmr_cfg_reader_start(&r, 2);
+    make_resp(resp, 2, 100, blob, 68);
+    CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
+    CHECK(wmr_cfg_reader_on_response(&r, &p));
+    memcpy(other, blob, sizeof(other));
+    other[0] ^= 0xFF;
+    make_resp(resp, 2, 100, other, 68);
+    CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
+    CHECK(wmr_cfg_reader_on_response(&r, &p));
+    CHECK(r.state == WMR_CFG_FAILED && r.got == 68);
+
+    /* A zero-length response cannot masquerade as a duplicate of the last chunk. */
+    wmr_cfg_reader_init(&r, buf, sizeof(buf));
+    wmr_cfg_reader_start(&r, 2);
+    make_resp(resp, 2, 100, blob, 68);
+    CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
+    CHECK(wmr_cfg_reader_on_response(&r, &p));
+    make_resp(resp, 2, 100, blob, 0);
+    CHECK(wmr_cfg_parse_response(resp, sizeof(resp), &p));
+    CHECK(wmr_cfg_reader_on_response(&r, &p));
+    CHECK(r.state == WMR_CFG_FAILED && r.got == 68);
+}
+
 static void test_timeout(void){
     printf("timeouts and retries\n");
     static uint8_t buf[256];
@@ -300,6 +356,7 @@ int main(void){
     test_enable();
     test_response();
     test_reader();
+    test_duplicate_chunk();
     test_timeout();
     test_ff13();
     printf("%d checks, %d failures\n", checks, failures);

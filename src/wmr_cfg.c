@@ -133,10 +133,21 @@ bool wmr_cfg_reader_on_response(wmr_cfg_reader_t *r, const wmr_cfg_response_t *r
         uint64_t total = (uint64_t)resp->blk_remain + resp->len;
         if (total == 0 || total > r->cap){ r->state = WMR_CFG_FAILED; return true; }
         r->total = (uint32_t)total;
-    } else if (resp->blk_remain != r->total - r->got - resp->len
-               || resp->len > r->total - r->got){
-        r->state = WMR_CFG_FAILED;      /* the controller disagrees with what was received */
-        return true;
+    } else {
+        /* A timeout retry repeats the same request, so the answer to the first request can
+         * arrive after the retry is sent and then be followed by the identical retry answer.
+         * Ignore a replay of the chunk just consumed instead of failing it as a mismatched
+         * remain. Returning false leaves the caller's pending timer and retry count alone. */
+        if (resp->len > 0 && resp->len <= r->got &&
+            resp->blk_remain == r->total - r->got &&
+            memcmp(&r->buf[r->got - resp->len], resp->data, resp->len) == 0){
+            return false;
+        }
+        if (resp->blk_remain != r->total - r->got - resp->len
+            || resp->len > r->total - r->got){
+            r->state = WMR_CFG_FAILED;  /* the controller disagrees with what was received */
+            return true;
+        }
     }
     if (resp->len == 0 && r->got < r->total){ r->state = WMR_CFG_FAILED; return true; }
 
