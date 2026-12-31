@@ -7,6 +7,12 @@ This file records what each release contains; hardware evidence stays in
 
 ## Unreleased
 
+### Build and release
+
+- **Firmware for pushes, tags and manual runs is built on GitHub's runners**, in
+  the same `espressif/idf:v6.1` container as pull requests. No job uses a
+  self-hosted runner. The release files and checks are unchanged.
+
 ### Raspberry Pi bridge
 
 - **WebSocket challenge-response authentication (`PROTOCOL.md` P6, host-tested only).**

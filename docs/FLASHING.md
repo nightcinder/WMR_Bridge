@@ -278,11 +278,11 @@ The framework pins the two moving pieces that caused most setup failures:
 | Component | Pin |
 | --- | --- |
 | BTstack | commit `e38553977a25fb0b55b383c72c289be0975f422c` (`tools/firmware/build.py`) |
-| ESP-IDF | v6.1 everywhere: the `espressif/idf:v6.1` container for pull-request builds, a native v6.1 clone on the `liesa` runner for releases; v6.1 locally, as in [BUILD_WINDOWS.md](BUILD_WINDOWS.md) |
+| ESP-IDF | v6.1 everywhere: the `espressif/idf:v6.1` container in CI, including releases; v6.1 locally, as in [BUILD_WINDOWS.md](BUILD_WINDOWS.md) |
 | Partition table | stock BTstack `port/esp32/sdkconfig.defaults`: `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` |
 
-The same source, BTstack commit and ESP-IDF v6.1 are used for every release,
-whether it runs in the container or natively. The build is not claimed to be
+The same source, BTstack commit and ESP-IDF v6.1 are used for every release.
+The build is not claimed to be
 bit-for-bit reproducible. ESP-IDF embeds build-time metadata in the application
 image. A local Windows build can also differ byte-for-byte from the Linux CI
 image. The release artifact is the CI one, and `build-info.json` records
@@ -296,13 +296,14 @@ developer can build uncommitted changes. The `commit` and `dirty` fields in
 
 `.github/workflows/firmware.yml`:
 
-- Pull requests build the firmware in the `espressif/idf:v6.1` container on a
-  GitHub-hosted runner and upload `dist/` as a workflow artifact.
-- Pushes to `main`, tags and manual dispatch build natively on the `liesa`
-  runner, as described below. This catches integration breakage (a source file
-  missing from `integration/main-CMakeLists.txt`, for instance) without touching
-  a board.
-- Tags `v*` additionally attach every file in `dist/` to the GitHub release and
+- Pull requests, pushes to `main`, tags and manual dispatch all build the
+  firmware in the `espressif/idf:v6.1` container on a GitHub-hosted runner and
+  upload `dist/` as a workflow artifact. This catches integration breakage (a
+  source file missing from `integration/main-CMakeLists.txt`, for instance)
+  without touching a board. A pull request that cannot change the image or the
+  Pages payload skips the build; the other events always build.
+- Tags `v*` compile without the compiler cache, attach ten assets (see
+  [PI_BRIDGE.md](PI_BRIDGE.md)) to the GitHub release and
   deploy `dist/` to GitHub Pages, which updates the browser flasher. A tag with
   a suffix (`v0.1.0-rc1`) is published as a prerelease and is not offered as
   "Latest". A plain `v0.1.0` is. The tag name is also the version the firmware
@@ -310,24 +311,18 @@ developer can build uncommitted changes. The `commit` and `dirty` fields in
 - Manual dispatch builds and uploads the workflow artifact but does not deploy
   to Pages. Serve `dist/` locally to test the installer before tagging.
 
-Everything except pull requests builds on the self-hosted `liesa` runner
-(`[self-hosted, liesa, esp-idf]`), natively. The runner has no Docker socket,
-so the job clones ESP-IDF `v6.1` into `/opt/hostedtoolcache/esp-idf/v6.1` and
-installs its tools into `$HOME/.espressif` on the first run, and reuses both on
-later runs. If that checkout is ever left incomplete (a cancelled run can cut
-the clone short), the job re-clones it instead of building a broken tree. Pull
-requests never run on that host. Their `Build firmware` check builds in the
-`espressif/idf:v6.1` container on a GitHub-hosted runner. No secrets are needed
-either way. `actions/checkout` uses full history so `git describe` can produce a
-version.
+No job uses a self-hosted runner: the repository is public. The build needs no
+secrets; only the release job does, to sign `SHA256SUMS`. `actions/checkout` uses
+full history so `git describe` can produce a version.
 
-The pull-request job keeps the ESP-IDF ccache in the Actions cache
+The build job keeps the ESP-IDF ccache in the Actions cache
 (`/var/cache/ccache`, `CCACHE_COMPILERCHECK=content`), so a warm run compiles only
-the files the PR touched, plus `esp_app_desc.c` (it carries the version): all
+the changed files, plus `esp_app_desc.c` (it carries the version): all
 three variants take 1 m 20 s instead of 5 m 45 s.
 A cache saved by a pull request is visible only to that pull request, so
-`firmware-cache.yml` runs the same three-variant build on `main` weekly (and on
-manual dispatch) to keep a cache every new pull request can restore. The
+pushes to `main` save one that every new pull request can restore, and
+`firmware-cache.yml` runs the same three-variant build weekly (and on manual
+dispatch) for quiet weeks. Tags never restore a cache. The
 compiler check must be `content`: the image reports a different nanosecond
 mtime for `xtensa-esp32-elf-gcc` in each container, and with the default
 `mtime` check every object misses even with the cache restored.
@@ -340,7 +335,7 @@ git tag -a vX.Y.Z -m "WMR Bridge vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The release job writes `manifest.json` (and the single-hand
+The `build` job writes `manifest.json` (and the single-hand
 `manifest-left.json` / `manifest-right.json`) with `"version": "X.Y.Z"` (the
 leading `v` is stripped) and `build-info*.json` with the variant, flag values,
 source and toolchain commits. The same version is passed to ESP-IDF as

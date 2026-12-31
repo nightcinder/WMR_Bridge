@@ -1,9 +1,9 @@
 # Keeps the ESP-IDF compiler cache warm on main so a pull request gets cache
 # hits on its first push. A cache saved by a pull request is scoped to that pull
 # request, so the PR build in firmware.yml can only inherit a cache written on
-# the default branch; this job is what writes it. Without it every new PR pays
-# the full three-variant compile (~6 minutes) before its own later pushes get
-# fast.
+# the default branch. Pushes to main write one, and this job covers weeks
+# without a push. Without a cache a new PR pays the full three-variant compile
+# (~6 minutes) before its own later pushes get fast.
 #
 # Weekly is enough. The cache holds the ~1300 ESP-IDF and BTstack objects per
 # variant, which change only when the image tag or the BTstack pin does (the
@@ -13,8 +13,7 @@
 # schedule is the backstop for quiet weeks.
 #
 # The build itself is duplicated from firmware.yml on purpose: this job needs no
-# artifacts and no Pages check, and firmware.yml's dispatch semantics (native
-# build on the self-hosted runner) must not change.
+# artifacts and no Pages check.
 name: firmware-cache
 
 on:

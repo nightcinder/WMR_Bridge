@@ -344,7 +344,7 @@ Releases cut by this workflow attach ten files: `wmr-bridge-factory.bin`,
 `wmr-bridge-app.bin`, `wmr-bridge-left-app.bin`, `wmr-bridge-right-app.bin`,
 `wmr-bridge_<version>_all.deb`, `install.sh`, `SHA256SUMS` and
 `SHA256SUMS.minisig`. The three
-factory images and the three application images come from the `build-liesa`
+factory images and the three application images come from the `build`
 firmware job; the `.deb` and `install.sh`
 come from the `package` job (`pi/build_deb.sh`, `pi/build_package.sh` and a copy
 of `pi/install.sh`); `SHA256SUMS` is written by `tools/release/make_sums.sh` and
