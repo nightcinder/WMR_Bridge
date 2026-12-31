@@ -300,8 +300,8 @@ developer can build uncommitted changes. The `commit` and `dirty` fields in
   firmware in the `espressif/idf:v6.1` container on a GitHub-hosted runner and
   upload `dist/` as a workflow artifact. This catches integration breakage (a
   source file missing from `integration/main-CMakeLists.txt`, for instance)
-  without touching a board. A pull request that cannot change the image or the Pages payload skips
-  the build; the other events always build.
+  without touching a board. A pull request that cannot change the image or the
+  Pages payload skips the build; the other events always build.
 - Tags `v*` compile without the compiler cache, attach ten assets (see
   [PI_BRIDGE.md](PI_BRIDGE.md)) to the GitHub release and
   deploy `dist/` to GitHub Pages, which updates the browser flasher. A tag with
