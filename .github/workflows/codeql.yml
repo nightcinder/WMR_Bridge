@@ -27,6 +27,8 @@ jobs:
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false" # TEMPORARY, reverted in the next commit
     permissions:
       # Job-level permissions replace the workflow-level set, so every scope
       # the job needs is listed here.
