@@ -36,7 +36,7 @@ POSIX_DRIVE_HOME = re.compile(
 UNIX_HOME = re.compile(r"(?:/home|(?:/System/Volumes/Data|(?<![A-Za-z0-9_.)}~-]))/Users)/(\w[\w.-]*)")
 WSL_UNC_HOME = re.compile(r"\\wsl(?:\.localhost|\$)\\[^\\]+\\home\\(\w[\w.-]*)", re.IGNORECASE)
 # A home folder flattened into one directory name, as agent transcript folders are.
-SLUG_HOME = re.compile(r"(?:\b[A-Za-z]--Users|(?<![\w-])-(?:home|Users))-(\w+)(?=-)")
+SLUG_HOME = re.compile(r"(?:\b[A-Za-z]--Users|(?<![\w-])-(?:home|Users))-(\w+)")
 ROOT_HOME = re.compile(r"(?<![A-Za-z0-9_.)}~-])/root(?:/[A-Za-z0-9._-]+|(?![A-Za-z0-9_.-]))")
 ALLOWED_USERS = {"user", "users", "example", "runner", "public"}
 TOKEN = re.compile(
@@ -56,7 +56,8 @@ def scan_data(data):
     findings = []
     for lineno, raw in enumerate(data.split(b"\n"), 1):
         views = [raw.decode("utf-8", "replace")]
-        views += [raw[start:].decode(enc, "replace") for start in (0, 1) for enc in ("utf-16-le", "utf-16-be")]
+        padded = b"\0" + raw + b"\0"  # keeps the first and last characters whole at either alignment
+        views += [padded[start:].decode(enc, "replace") for start in (0, 1) for enc in ("utf-16-le", "utf-16-be")]
         found = dict.fromkeys((kind, text) for view in views for _, kind, text in scan_text(view))
         # A misaligned view can lose the first character of a match; keep only the whole one.
         findings.extend(

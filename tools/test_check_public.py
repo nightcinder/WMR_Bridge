@@ -149,6 +149,23 @@ class PublicDataTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(self.scan_bytes(data), [(2, "personal home path")])
 
+    def test_utf16_without_final_newline_keeps_whole_names(self):
+        placeholders = ("home=/home/" + "user", "C:\\Users" + "\\Public", "-home-" + "user")
+        for encoding in ("utf-16-le", "utf-16-be"):
+            for head in (b"", b"x", b"plain\n", b"plain\nx"):
+                for text in placeholders:
+                    with self.subTest(encoding=encoding, head=head, text=text):
+                        self.assertEqual(self.scan_bytes(head + text.encode(encoding)), [])
+                with self.subTest(encoding=encoding, head=head, text="real name"):
+                    data = head + ("see /home/" + "alice").encode(encoding)
+                    found = [(kind, match) for _, kind, match in check_public.scan_data(data)]
+                    self.assertEqual(found, [("personal home path", "/home/" + "alice")])
+
+    def test_slug_ending_at_the_name_fails(self):
+        for sample in ("projects/-" + "home-alice", "C--" + "Users-alice"):
+            with self.subTest(sample=sample):
+                self.assertEqual(kinds(sample), ["personal home path"])
+
     def test_binary_suffix_passes(self):
         self.assertEqual(self.scan_bytes(("/home/" + "alice").encode("utf-16-le"), "image.png"), [])
 
