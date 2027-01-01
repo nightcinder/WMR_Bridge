@@ -709,7 +709,35 @@ def test_release_job_signs_checksums():
     check("tools/release/sign_sums.sh release" in release,
           "the release job signs SHA256SUMS")
     check("secrets.MINISIGN_SECRET_KEY" in release,
-          "the release job signs with the repository secret")
+          "the release job signs with the configured secret")
+
+
+def test_signing_key_is_read_only_in_its_environment():
+    directory = os.path.join(HERE, "..", ".github", "workflows")
+    readers = []
+    for name in sorted(os.listdir(directory)):
+        with open(os.path.join(directory, name), encoding="utf-8") as fh:
+            workflow = fh.read()
+        if "MINISIGN_SECRET_KEY" not in workflow:
+            continue
+        head, jobs = workflow.split("\njobs:\n", 1)
+        check("MINISIGN_SECRET_KEY" not in head,
+              "%s does not read the signing key outside a job" % name)
+        parts = re.split(r"(?m)^  ([\w-]+):[ ]*$", jobs)
+        for job, body in zip(parts[1::2], parts[2::2]):
+            if "MINISIGN_SECRET_KEY" not in body:
+                continue
+            readers.append("%s:%s" % (name, job))
+            check("\n    environment: release-signing\n" in body,
+                  "%s:%s reads the signing key from its environment"
+                  % (name, job))
+    check(readers == ["firmware.yml:release", "host-tests.yml:signing-test"],
+          "only the release and the signing test read the signing key")
+    path = os.path.join(directory, "host-tests.yml")
+    with open(path, encoding="utf-8") as fh:
+        signing = fh.read().split("\n  signing-test:", 1)[1]
+    check("\n    if: github.event_name == 'push'\n" in signing,
+          "the signing test skips pull requests, which the environment refuses")
 
 
 def main():

@@ -472,8 +472,11 @@ turn and accepts the first match. To rotate:
 2. Add the new public key to `WMR_BRIDGE_MINISIGN_PUBKEYS` next to the old one
    (dual-key window).
 3. Update `pi/minisign.pub` to the new key and re-pin `pi/install.sh`.
-4. Sign the next release's `SHA256SUMS` with the new secret key using
-   `tools/release/sign_sums.sh` (`MINISIGN_SECRET_KEY=...`).
+4. Store the new secret key as `MINISIGN_SECRET_KEY` in the GitHub environment
+   `release-signing` when step 3 merges, and keep an offline copy: GitHub cannot
+   show it again. Only `main` and `v*` tags can use that environment. The
+   `signing-test` job signs with the key on every push to `main`, and the
+   release job signs `SHA256SUMS` with it through `tools/release/sign_sums.sh`.
 5. Once every supported install trusts the new key, remove the old key from
    `WMR_BRIDGE_MINISIGN_PUBKEYS`. `pi/minisign.pub` holds one key and was
    switched to the new key in step 3.

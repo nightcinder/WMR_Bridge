@@ -54,12 +54,30 @@ jobs:
         run: ./pi/tools/dry_run.sh
       - name: Run release checksum tests
         run: python3 tests/test_release_sums.py
-      # Pull requests do not receive repository secrets, and the release key
-      # must never be available to PR code, so production signing is exercised
-      # only on main. This proves the configured secret signs and verifies
-      # before a tag release needs it; the tag job publishes the real list.
+      - name: Run firmware packaging tests
+        run: python3 tests/test_firmware_package.py
+      - name: Run firmware size budget tests
+        run: python3 tests/test_firmware_size.py
+
+  # The release key must never be available to PR code, so it lives in the
+  # `release-signing` environment, which only `main` and `v*` tags may use, and
+  # production signing is exercised only on main. This is a job of its own
+  # because GitHub refuses a whole job whose ref may not use its environment:
+  # naming it on `host-tests`, a required check, would fail every PR. It proves
+  # the configured secret signs and verifies before a tag release needs it; the
+  # tag job in firmware.yml publishes the real list.
+  signing-test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
       - name: Sign and verify a staged release checksum list
-        if: github.event_name == 'push'
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
@@ -69,7 +87,3 @@ jobs:
           cp pi/install.sh pi/minisign.pub release/
           tools/release/make_sums.sh release
           tools/release/sign_sums.sh release
-      - name: Run firmware packaging tests
-        run: python3 tests/test_firmware_package.py
-      - name: Run firmware size budget tests
-        run: python3 tests/test_firmware_size.py

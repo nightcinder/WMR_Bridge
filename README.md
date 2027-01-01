@@ -338,7 +338,7 @@ Pull requests run these GitHub Actions workflows:
 
 | Workflow | What it runs |
 | --- | --- |
-| `host-tests` | C tests (also under ASan and UBSan), Pi tests, docs links, packaging and size checks |
+| `host-tests` | C tests (also under ASan and UBSan), Pi tests, docs links, packaging and size checks; a release signing test on pushes to `main` |
 | `firmware` | Three-variant firmware build; Pages payload check on pull requests; Pi packages, release and flasher deploy on `v*` tags |
 | `fuzz` | libFuzzer targets on the parsers |
 | `security` | Secret scan (betterleaks), Semgrep, public-file scan |

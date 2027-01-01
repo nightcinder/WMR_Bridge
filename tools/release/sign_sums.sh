@@ -6,7 +6,7 @@
 # Writes DIR/SHA256SUMS.minisig over DIR/SHA256SUMS and verifies the result
 # against the pinned public key (pi/minisign.pub, or WMR_MINISIGN_PUBKEY when it
 # names another file). The secret key arrives in the environment so the release
-# workflow can pass the repository secret without writing it into the
+# workflow can pass the environment secret without writing it into the
 # checkout; it is staged in a 0600 file for minisign and removed on every exit
 # path. The signature covers SHA256SUMS only, which in turn covers every asset
 # in DIR, so one signature protects the whole release.

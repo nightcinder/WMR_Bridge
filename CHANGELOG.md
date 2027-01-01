@@ -12,6 +12,9 @@ This file records what each release contains; hardware evidence stays in
 - **Firmware for pushes, tags and manual runs is built on GitHub's runners**, in
   the same `espressif/idf:v6.1` container as pull requests. No job uses a
   self-hosted runner. The release files and checks are unchanged.
+- **The release signing key moves to the `release-signing` GitHub environment**,
+  which only `main` and `v*` tags can use. The signing test on `main` is now its
+  own job, `signing-test`. The key and the release files do not change.
 
 ### Raspberry Pi bridge
 

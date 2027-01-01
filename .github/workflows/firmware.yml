@@ -287,6 +287,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # Holds MINISIGN_SECRET_KEY. Only `main` and `v*` tags may use it.
+    environment: release-signing
     steps:
       # The runner workspace is empty apart from the downloaded artifacts, so
       # the checkout is what makes tools/release/make_sums.sh available.
