@@ -167,12 +167,21 @@ class PublicDataTests(unittest.TestCase):
                 self.assertEqual(kinds(sample), ["personal home path"])
 
     def test_utf16_name_holding_a_newline_byte_fails(self):
-        for encoding in ("utf-16-le", "utf-16-be"):
+        for bom, encoding in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
             for name in ("\u010aensu", "al\u010ace"):
                 with self.subTest(encoding=encoding, name=name):
-                    data = ("see /home/" + name + "\n").encode(encoding)
+                    data = bom + ("see /home/" + name + "\n").encode(encoding)
                     found = [match for _, _, match in check_public.scan_data(data)]
                     self.assertIn("/home/" + name, found)
+
+    def test_utf16_placeholder_before_other_text_passes(self):
+        placeholder = "see /home/" + "user\n"
+        for bom, encoding in ((b"", "utf-16-le"), (b"", "utf-16-be"),
+                              (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+            head = bom + placeholder.encode(encoding)
+            for tail in ("\u4e2d\n".encode(encoding), b"abc\n", "next\n".encode("utf-16-le")):
+                with self.subTest(bom=bom, encoding=encoding, tail=tail):
+                    self.assertEqual(self.scan_bytes(head + tail), [])
 
     def test_unicode_escapes_and_written_newlines_fail(self):
         u = "\\" + "u005c"

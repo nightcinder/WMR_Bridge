@@ -66,13 +66,12 @@ def scan_data(data):
             if not any(k == kind and text != other and text in other for k, other in found)
         )
     # A UTF-16 character such as U+010A holds a newline byte, so splitting can cut a name in two.
-    # Read the whole file too and add what no single line held.
-    padded = b"\0" + data + b"\0"
-    for start in (0, 1):
-        for enc in ("utf-16-le", "utf-16-be"):
-            for lineno, kind, text in scan_text(padded[start:].decode(enc, "replace")):
-                if not any(k == kind and text in other for _, k, other in findings):
-                    findings.append((lineno, kind, text))
+    # With a BOM the encoding is known, so read the whole file that way too. Never do that with a
+    # guessed encoding: a wrong one swallows real newlines and joins a placeholder to the next line.
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        for lineno, kind, text in scan_text(data.decode("utf-16", "replace")):
+            if not any(k == kind and text in other for _, k, other in findings):
+                findings.append((lineno, kind, text))
     return findings
 
 
