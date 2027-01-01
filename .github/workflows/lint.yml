@@ -29,10 +29,16 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Single manifest for lint tool versions (DEC-180).
+  # Pinned alongside SHA-pinned reviewdog/action-setup (GHSA-qmg3-hpqr-gqvc) for reproducible binary downloads.
   REVIEWDOG_VERSION: v0.21.3
+  # Pinned so upstream rule changes do not break unrelated PRs or alter the warning format parsed by reviewdog.
   CLANG_TIDY_VERSION: 22.1.8
+  # Pinned so upstream rule changes do not break unrelated PRs or alter `--output-format=concise`.
   RUFF_VERSION: 0.17.6
+  # Pinned so upstream rule changes do not break unrelated PRs or alter `--format=gcc`.
   SHELLCHECK_PY_VERSION: 0.11.0.1
+  # Pinned with SHA-256 below to verify the integrity of the downloaded release tarball.
   ACTIONLINT_VERSION: 1.7.12
   ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
 
