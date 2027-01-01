@@ -1,6 +1,8 @@
 name: lint
 
-# clang-tidy (host C), ruff (Python) and shellcheck, each piped through reviewdog.
+# clang-tidy (host C), ruff (Python) and shellcheck, each piped through reviewdog, as steps of
+# one job, `lint`. A tool that fails does not stop the others (`!cancelled()`), and any failed
+# step still fails the job.
 #
 # Only findings on lines a pull request adds can fail a check: reviewdog runs with
 # `-filter-mode=added -fail-level=error`, and the existing findings (debt) never fail a PR.
@@ -32,10 +34,10 @@ env:
   SHELLCHECK_PY_VERSION: 0.11.0.1
 
 jobs:
-  clang-tidy:
-    name: clang-tidy
+  lint:
+    name: lint
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       # The github-pr-check reporter creates a check run and reads the PR diff.
@@ -46,16 +48,23 @@ jobs:
         with:
           persist-credentials: false
       - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        id: reviewdog
         with:
           reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
+
       - name: Install clang-tidy
+        id: clang-tidy-install
+        if: ${{ !cancelled() && steps.reviewdog.outcome == 'success' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/lint-venv"
           "$RUNNER_TEMP/lint-venv/bin/pip" install --quiet "clang-tidy==${CLANG_TIDY_VERSION}"
           "$RUNNER_TEMP/lint-venv/bin/clang-tidy" --version
       - name: Configure the host build for compile_commands.json
+        id: clang-tidy-configure
+        if: ${{ !cancelled() && steps.clang-tidy-install.outcome == 'success' }}
         run: cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: clang-tidy through reviewdog
+        if: ${{ !cancelled() && steps.clang-tidy-configure.outcome == 'success' }}
         env:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
           CLANG_TIDY: ${{ runner.temp }}/lint-venv/bin/clang-tidy
@@ -69,26 +78,14 @@ jobs:
           reviewdog -efm='%f:%l:%c: warning: %m' -name=clang-tidy \
             -reporter=github-pr-check -filter-mode=added -fail-level=error < clang-tidy.txt
 
-  ruff:
-    name: ruff
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      checks: write
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
-        with:
-          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
       - name: Install ruff
+        id: ruff-install
+        if: ${{ !cancelled() && steps.reviewdog.outcome == 'success' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/lint-venv"
           "$RUNNER_TEMP/lint-venv/bin/pip" install --quiet "ruff==${RUFF_VERSION}"
       - name: ruff through reviewdog
+        if: ${{ !cancelled() && steps.ruff-install.outcome == 'success' }}
         env:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
@@ -108,27 +105,15 @@ jobs:
           reviewdog -efm='%f:%l:%c: %m' -name=ruff \
             -reporter=github-pr-check -filter-mode=added -fail-level=error < ruff.txt
 
-  shellcheck:
-    name: shellcheck
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      checks: write
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
-        with:
-          reviewdog_version: ${{ env.REVIEWDOG_VERSION }}
       - name: Install shellcheck
+        id: shellcheck-install
+        if: ${{ !cancelled() && steps.reviewdog.outcome == 'success' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/lint-venv"
           "$RUNNER_TEMP/lint-venv/bin/pip" install --quiet "shellcheck-py==${SHELLCHECK_PY_VERSION}"
           "$RUNNER_TEMP/lint-venv/bin/shellcheck" --version
       - name: shellcheck through reviewdog
+        if: ${{ !cancelled() && steps.shellcheck-install.outcome == 'success' }}
         env:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
         run: |

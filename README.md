@@ -341,8 +341,8 @@ Pull requests run these GitHub Actions workflows:
 | `host-tests` | C tests (also under ASan and UBSan), Pi tests, docs links, packaging and size checks |
 | `firmware` | Three-variant firmware build; Pages payload check on pull requests; Pi packages, release and flasher deploy on `v*` tags |
 | `fuzz` | libFuzzer targets on the parsers |
-| `security` | Secret scan (betterleaks), Semgrep, public-file scan |
-| `codeql` | CodeQL analysis for C and Python |
+| `lint` | clang-tidy, ruff and shellcheck, in one job |
+| `security` | Public-file scan, secret scan (betterleaks), Semgrep and CodeQL (C and Python), in one job |
 
 `firmware-cache` warms the ESP-IDF compiler cache on `main` every week.
 

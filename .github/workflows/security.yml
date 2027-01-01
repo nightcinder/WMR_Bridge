@@ -1,11 +1,18 @@
 name: security
 
+# Every security scan is a step of one job, `security`. A step that fails does not stop the
+# later ones (`!cancelled()`), and any failed step still fails the job.
+
 on:
   # Same split as host-tests.yml: branch pushes stay on `main`, so a PR gets
   # one `pull_request` run rather than a second push run beside it.
   push:
     branches: [main]
   pull_request:
+  # The CodeQL query packs move under us; a weekly full scan catches what a
+  # diff-only run does not re-examine.
+  schedule:
+    - cron: "23 4 * * 1"
 
 permissions:
   contents: read
@@ -15,29 +22,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Secret scan of the whole history reachable from the ref, using betterleaks.
-  # Fingerprints match gitleaks, so an existing .gitleaksignore keeps working.
-  # Blocking: exit 1 with findings fails the job and holds the merge, and the
-  # JSON report is kept as an artifact either way.
-  betterleaks:
-    name: betterleaks
+  security:
+    name: security
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
-      # Job-level permissions replace the workflow-level set; the scan only
-      # reads the checkout, so the token needs nothing more.
+      # Job-level permissions replace the workflow-level set, so every scope
+      # the job needs is listed here.
       contents: read
+      actions: read
+      security-events: write
     env:
       BETTERLEAKS_VERSION: '1.10.1'
       BETTERLEAKS_SHA256: c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e
     steps:
       - uses: actions/checkout@v7
         with:
-          # The gate scans every commit, not just the commits a PR adds, so a
-          # shallow clone would hide history.
+          # The secret scan covers every commit, not just the commits a PR adds,
+          # so a shallow clone would hide history.
           fetch-depth: 0
           persist-credentials: false
+
+      # Reject private IPv4 addresses, personal home paths, and credential-like
+      # strings before merge. Runs on every PR (including docs-only PRs) and on
+      # pushes to main.
+      - name: Public scan unit tests
+        run: python3 -m unittest -v tools/test_check_public.py
+      - name: Public repo scan
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_public.py
+
+      # Secret scan of the whole history reachable from the ref, using betterleaks.
+      # Fingerprints match gitleaks, so an existing .gitleaksignore keeps working.
+      # Blocking: exit 1 with findings fails the job and holds the merge, and the
+      # JSON report is kept as an artifact either way.
       - name: Install betterleaks
+        id: betterleaks-install
+        if: ${{ !cancelled() }}
         run: |
           curl -sSfL -o "$RUNNER_TEMP/betterleaks.tar.gz" \
             "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz"
@@ -45,6 +66,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/betterleaks.tar.gz" -C "$RUNNER_TEMP" betterleaks
           chmod +x "$RUNNER_TEMP/betterleaks"
       - name: Scan for secrets
+        if: ${{ !cancelled() && steps.betterleaks-install.outcome == 'success' }}
         # betterleaks exits 0 for a clean scan and 1 when it reports findings.
         # Any other status is a scanner or install problem, so the two cases
         # are told apart rather than lumped into one failure.
@@ -69,7 +91,7 @@ jobs:
             echo "::error::betterleaks failed with exit code $status"
             exit 1
           fi
-      - name: Upload report
+      - name: Upload betterleaks report
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v7
@@ -79,25 +101,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # Static analysis with two registry configs: the language-agnostic security
-  # audit and the C rules that match the firmware. `semgrep ci` is deliberately
-  # not used because it requires a SEMGREP_APP_TOKEN; `semgrep scan` runs the
-  # same rules from the public registry without an account.
-  semgrep:
-    name: semgrep
-    runs-on: ubuntu-latest
-    permissions:
-      # Job-level permissions replace the workflow-level set: `contents` for
-      # the checkout, `security-events` for the code-scanning upload below.
-      contents: read
-      security-events: write
-    steps:
-      - uses: actions/checkout@v7
+      # Static analysis with two registry configs: the language-agnostic security
+      # audit and the C rules that match the firmware. `semgrep ci` is deliberately
+      # not used because it requires a SEMGREP_APP_TOKEN; `semgrep scan` runs the
+      # same rules from the public registry without an account.
       - name: Install semgrep
+        id: semgrep-install
+        if: ${{ !cancelled() }}
         run: |
           python3 -m venv "$RUNNER_TEMP/semgrep-venv"
           "$RUNNER_TEMP/semgrep-venv/bin/pip" install --quiet semgrep
-      - name: Scan
+      - name: Semgrep scan
+        id: semgrep-scan
+        if: ${{ !cancelled() && steps.semgrep-install.outcome == 'success' }}
         # `--error` makes semgrep exit 1 when it reports findings, so this job
         # fails and holds the merge. The SARIF step still runs via
         # `if: always()` so the findings stay published as an artifact.
@@ -109,7 +125,7 @@ jobs:
             --sarif \
             --output semgrep.sarif
       - name: Upload SARIF
-        if: always()
+        if: always() && steps.semgrep-scan.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
           name: semgrep-sarif
@@ -122,24 +138,54 @@ jobs:
         # Fork PRs cannot receive `security-events: write`, so skip the upload
         # there; a genuine failure in this step must fail the job rather than
         # leave the Security tab silently stale.
-        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: always() && steps.semgrep-scan.outcome != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: semgrep.sarif
           category: semgrep
 
-  # Reject private IPv4 addresses, personal home paths, and credential-like
-  # strings before merge. Runs on every PR (including docs-only PRs) and on
-  # pushes to main.
-  public-check:
-    name: public-check
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - name: Public scan unit tests
-        run: python3 -m unittest -v tools/test_check_public.py
-      - name: Public repo scan
-        run: python3 tools/check_public.py
+      # CodeQL runs once per language, one after the other, so each keeps its own
+      # `/language:` category in code scanning.
+      # Python reaches subprocess, sockets and the packaging tools. It goes first
+      # because it needs no build tracing.
+      - name: Initialize CodeQL (python)
+        id: codeql-python-init
+        if: ${{ !cancelled() }}
+        uses: github/codeql-action/init@v4
+        with:
+          languages: python
+          build-mode: none
+          queries: security-extended
+      - name: Analyze (python)
+        if: ${{ !cancelled() && steps.codeql-python-init.outcome == 'success' }}
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:python
+
+      # The firmware is C parsing untrusted radio bytes: this is the
+      # language that matters here. The manual build below only compiles
+      # the root host project, so CodeQL analyses wmr_codec and its host
+      # tests; the ESP-IDF GATT receive path in wmr_transport.c is not in
+      # the database, and no taint is traced from that entry point.
+      - name: Initialize CodeQL (c-cpp)
+        id: codeql-cpp-init
+        if: ${{ !cancelled() }}
+        uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-extended
+      # The same host build host-tests.yml uses. Manual mode is deliberate: an
+      # autobuild would try to build the ESP-IDF firmware tree, which needs a
+      # toolchain this runner does not have.
+      - name: Build the host C targets
+        id: codeql-cpp-build
+        if: ${{ !cancelled() && steps.codeql-cpp-init.outcome == 'success' }}
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build --parallel
+      - name: Analyze (c-cpp)
+        if: ${{ !cancelled() && steps.codeql-cpp-build.outcome == 'success' }}
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:c-cpp

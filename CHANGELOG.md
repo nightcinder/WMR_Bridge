@@ -12,6 +12,11 @@ This file records what each release contains; hardware evidence stays in
 - **Firmware for pushes, tags and manual runs is built on GitHub's runners**, in
   the same `espressif/idf:v6.1` container as pull requests. No job uses a
   self-hosted runner. The release files and checks are unchanged.
+- **Lint and security checks run as one job each.** The `lint` job runs
+  clang-tidy, ruff and shellcheck. The `security` job runs the public-file scan,
+  betterleaks, Semgrep and CodeQL, and replaces the `codeql` workflow. One
+  tool's failure does not stop the others. The required check `public-check` is
+  now `security`.
 
 ### Raspberry Pi bridge
 
