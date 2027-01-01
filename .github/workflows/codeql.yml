@@ -62,6 +62,8 @@ jobs:
       # this runner does not have.
       - name: Build the host C tests
         if: matrix.build-mode == 'manual'
+        env:
+          BUILD_ONLY: "1"
         run: ./tests/run_c_tests.sh
       - name: Analyze
         uses: github/codeql-action/analyze@v4
