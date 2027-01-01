@@ -27,8 +27,6 @@ jobs:
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      CODEQL_ACTION_DIFF_INFORMED_QUERIES: "false" # TEMPORARY, reverted in the next commit
     permissions:
       # Job-level permissions replace the workflow-level set, so every scope
       # the job needs is listed here.
@@ -69,6 +67,3 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: /language:${{ matrix.language }}
-      - name: TEMPORARY list the analysed C files
-        if: matrix.language == 'c-cpp'
-        run: unzip -Z1 "$RUNNER_TEMP/codeql_databases/cpp/src.zip" | grep -E 'WMR_Bridge/(src|tests|fuzz)/.*\.c$' | sort
