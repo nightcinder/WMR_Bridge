@@ -45,7 +45,8 @@ python3 tools/firmware/build.py --idf-export <esp-idf>/export.sh --flash /dev/tt
 ```
 
 Other CI: CodeQL (c-cpp via `tests/run_c_tests.sh`, python), betterleaks, semgrep, libfuzzer
-(`fuzz/`), lint (with actionlint), weekly ccache warm-up. Container image `espressif/idf:v6.1`.
+(`fuzz/`), lint (clang-tidy, ruff and shellcheck through reviewdog, where only added lines
+fail; actionlint on every workflow), weekly ccache warm-up. Container image `espressif/idf:v6.1`.
 
 ## Done gate
 
@@ -127,7 +128,7 @@ Almost all findings were doc accuracy, not code:
 
 - Do not flash hardware or run hardware bench steps unless the maintainer asks.
 - Do not commit secrets, Wi-Fi credentials, tokens, `.env` values or raw btmon captures with key
-  material. Redact bench evidence. `.gitleaksignore` is only for synthetic test strings.
+  material. Redact bench evidence. Scanner allowlists are only for synthetic test strings.
 - Do not change FF10-FF17 payload layouts without updating `docs/PROTOCOL.md`, the golden test,
   `docs/COMPATIBILITY.md` and wmr-companion.
 - Do not add BTstack-dependent code to the pure C modules; they must stay host-testable.

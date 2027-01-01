@@ -55,7 +55,7 @@ jobs:
         run: python3 tools/check_public.py
 
       # Secret scan of the whole history reachable from the ref, using betterleaks.
-      # Fingerprints match gitleaks, so an existing .gitleaksignore keeps working.
+      # Fingerprints match gitleaks, so a gitleaks-style ignore file would apply here too.
       # Blocking: exit 1 with findings fails the job, and the JSON report is kept
       # as an artifact either way.
       - name: Install betterleaks
