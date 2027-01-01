@@ -17,9 +17,12 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the older run on a pull request only. Every other run gets
+# its own group: in a shared group GitHub also drops a run that is still queued,
+# and each commit on `main` has to run to the end.
 concurrency:
-  group: firmware-${{ github.ref }}
-  cancel-in-progress: true
+  group: firmware-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -244,6 +247,7 @@ jobs:
     # container has no dpkg-deb, hence the separate ubuntu-latest job.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -285,6 +289,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -365,6 +370,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pages: write

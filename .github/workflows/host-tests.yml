@@ -14,6 +14,7 @@ jobs:
   # flags: a finding is a finding.
   host-tests-sanitizers:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Build and run host C tests under ASan and UBSan
@@ -23,6 +24,7 @@ jobs:
 
   host-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Build and run host C tests

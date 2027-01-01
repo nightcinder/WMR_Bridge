@@ -3,14 +3,16 @@ name: fuzz
 on:
   push:
     branches: [main]
-  pull_request:
     # Only a change to the parsers, the harnesses or their build can change
-    # what a run means; everything else stays off the queue.
-    paths:
+    # what a run means; everything else stays off the queue. Pushes and pull
+    # requests share the one list.
+    paths: &fuzz_paths
       - 'src/**'
       - 'fuzz/**'
       - 'CMakeLists.txt'
       - '.github/workflows/fuzz.yml'
+  pull_request:
+    paths: *fuzz_paths
   schedule:
     # Monday 05:41 UTC. A pull request gets a smoke run; this is where a corpus
     # gets the time to reach depth.
@@ -25,9 +27,12 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the older run on a pull request only. Every other run gets
+# its own group: in a shared group GitHub also drops a run that is still queued,
+# and each commit on `main` has to run to the end.
 concurrency:
-  group: fuzz-${{ github.ref }}
-  cancel-in-progress: true
+  group: fuzz-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   libfuzzer:
