@@ -166,6 +166,28 @@ class PublicDataTests(unittest.TestCase):
             with self.subTest(sample=sample):
                 self.assertEqual(kinds(sample), ["personal home path"])
 
+    def test_utf16_name_holding_a_newline_byte_fails(self):
+        for encoding in ("utf-16-le", "utf-16-be"):
+            for name in ("\u010aensu", "al\u010ace"):
+                with self.subTest(encoding=encoding, name=name):
+                    data = ("see /home/" + name + "\n").encode(encoding)
+                    found = [match for _, _, match in check_public.scan_data(data)]
+                    self.assertIn("/home/" + name, found)
+
+    def test_unicode_escapes_and_written_newlines_fail(self):
+        u = "\\" + "u005c"
+        cases = (
+            "C:" + u + "Users" + u + "alice",
+            "\\" + "u002fhome\\" + "u002falice",
+            "a\\n-" + "home-alice",
+            "a\\nC--" + "Users-alice",
+            "a\\nghp_" + "a" * 30,
+            "a\\n192.168." + "1.20",
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                self.assertEqual(len(kinds(sample)), 1)
+
     def test_binary_suffix_passes(self):
         self.assertEqual(self.scan_bytes(("/home/" + "alice").encode("utf-16-le"), "image.png"), [])
 

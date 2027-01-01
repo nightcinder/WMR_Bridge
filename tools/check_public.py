@@ -65,15 +65,24 @@ def scan_data(data):
             for kind, text in found
             if not any(k == kind and text != other and text in other for k, other in found)
         )
+    # A UTF-16 character such as U+010A holds a newline byte, so splitting can cut a name in two.
+    # Read the whole file too and add what no single line held.
+    padded = b"\0" + data + b"\0"
+    for start in (0, 1):
+        for enc in ("utf-16-le", "utf-16-be"):
+            for lineno, kind, text in scan_text(padded[start:].decode(enc, "replace")):
+                if not any(k == kind and text in other for _, k, other in findings):
+                    findings.append((lineno, kind, text))
     return findings
 
 
 def unescape(line):
     """Undo the escaping and percent-encoding that hide a path's separators."""
     line = re.sub(r"%(3A|5C|2F)", lambda m: chr(int(m.group(1), 16)), line, flags=re.IGNORECASE)
+    line = re.sub(r"\\+u00(5c|2f)", lambda m: chr(int(m.group(1), 16)), line, flags=re.IGNORECASE)
     line = re.sub(r"\\+", r"\\", line).replace("\\:", ":").replace("\\/", "/")
     # A written "\n" right before a path would otherwise count as part of the word in front of it.
-    return re.sub(r"\\[nrt](?=/|\\Users|[A-Za-z]:)", " ", line)
+    return re.sub(r"\\[nrt](?=/|\\Users|[A-Za-z]:|[A-Za-z]--Users|-(?:home|Users)-)", " ", line)
 
 
 def _is_cidr_network(line, match):
@@ -95,11 +104,13 @@ def _is_cidr_network(line, match):
 def scan_text(text):
     """Yield (line number, kind, matched text) for private data in one file's text."""
     for lineno, line in enumerate(text.splitlines(), 1):
-        for m in PRIVATE_IP.finditer(line):
+        # A written "\n" would otherwise hide the start of an address or token that follows it.
+        spaced = re.sub(r"\\[nrt]", "  ", line)
+        for m in PRIVATE_IP.finditer(spaced):
             ip = m.group(0)
             if ip.startswith(DOC_IP_PREFIXES):
                 continue
-            if _is_cidr_network(line, m):
+            if _is_cidr_network(spaced, m):
                 continue
             yield lineno, "private IPv4 address", ip
         plain = unescape(line)
@@ -130,7 +141,7 @@ def scan_text(text):
             ):
                 continue
             yield lineno, "personal home path", m.group(0)
-        for m in TOKEN.finditer(line):
+        for m in TOKEN.finditer(spaced):
             yield lineno, "credential-like token", m.group(0)[:8] + "..."
 
 
