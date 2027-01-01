@@ -15,9 +15,12 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the older run on a pull request only. Every other run gets
+# its own group: in a shared group GitHub also drops a run that is still queued,
+# and each commit on `main` has to run to the end.
 concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
@@ -37,9 +40,9 @@ jobs:
         include:
           # The firmware is C parsing untrusted radio bytes: this is the
           # language that matters here. The manual build below only compiles
-          # the root host project, so CodeQL analyses wmr_codec and its host
-          # tests; the ESP-IDF GATT receive path in wmr_transport.c is not in
-          # the database, and no taint is traced from that entry point.
+          # the host C tests, so CodeQL analyses the sources those link; the
+          # ESP-IDF GATT receive path in wmr_transport.c is not in the
+          # database, and no taint is traced from that entry point.
           - language: c-cpp
             build-mode: manual
           # Python reaches subprocess, sockets and the packaging tools.
@@ -53,14 +56,15 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           queries: security-extended
-      # The same host build host-tests.yml uses. Manual mode is deliberate: an
-      # autobuild would try to build the ESP-IDF firmware tree, which needs a
-      # toolchain this runner does not have.
-      - name: Build the host C targets
+      # The same script host-tests.yml runs, so a module added to a host test is
+      # analysed without a change here. Manual mode is deliberate: an autobuild
+      # would try to build the ESP-IDF firmware tree, which needs a toolchain
+      # this runner does not have.
+      - name: Build the host C tests
         if: matrix.build-mode == 'manual'
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build build --parallel
+        env:
+          BUILD_ONLY: "1"
+        run: ./tests/run_c_tests.sh
       - name: Analyze
         uses: github/codeql-action/analyze@v4
         with:

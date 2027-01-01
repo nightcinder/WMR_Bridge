@@ -12,6 +12,11 @@ This file records what each release contains; hardware evidence stays in
 - **Firmware for pushes, tags and manual runs is built on GitHub's runners**, in
   the same `espressif/idf:v6.1` container as pull requests. No job uses a
   self-hosted runner. The release files and checks are unchanged.
+- **CI changes.** Newer pushes cancel older runs on pull requests only. The
+  secret scan, Semgrep and public-file scan are one job, named `public-check`,
+  and the linters, now with actionlint, are one `lint` job. CodeQL analyses the
+  C files the host tests compile. A push to `main` starts fuzzing only when the
+  fuzzed files change.
 
 ### Raspberry Pi bridge
 

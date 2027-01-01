@@ -8,6 +8,8 @@
 #
 # CC (default cc), CFLAGS (default -O2) and OUT_DIR (default a fresh temp
 # directory) can be overridden. Needs no ESP-IDF or BTstack.
+# BUILD_ONLY=1 compiles every test and runs none (CodeQL uses it, so a failing
+# test cannot stop the build before every file is compiled).
 
 set -eu
 
@@ -48,6 +50,7 @@ build() {
 run() {
     name=$1
     shift
+    [ "${BUILD_ONLY:-0}" != 1 ] || return 0
     "$OUT_DIR/$name" "$@"
 }
 
