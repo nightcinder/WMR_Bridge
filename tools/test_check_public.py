@@ -131,15 +131,68 @@ class PublicDataTests(unittest.TestCase):
 
     def test_utf16_appended_to_utf8_fails(self):
         head = b"plain text\n" * 1000
-        tail = ("\nsee /home/" + "alice\n").encode("utf-16-le")
+        path = "/home/" + "alice"
+        tail = ("\n" + path + "\n").encode("utf-16-le")
         for data in (head + tail, head + b"x" + tail):
             with self.subTest(size=len(data)):
-                self.assertIn("personal home path", [kind for _, kind in self.scan_bytes(data)])
+                self.assertEqual(self.scan_bytes(data), [(1002, "personal home path")])
+        # No newline before it, odd offset, path first.
+        self.assertEqual(self.scan_bytes(b"abc" + path.encode("utf-16-le")), [(1, "personal home path")])
 
-    def test_binary_files_pass(self):
-        path = "/home/" + "alice"
-        self.assertEqual(self.scan_bytes(b"\x00\x01" + path.encode("ascii")), [])
-        self.assertEqual(self.scan_bytes(path.encode("utf-16-le"), "image.png"), [])
+    def test_utf8_next_to_nul_or_utf16_fails(self):
+        line = ("see /home/" + "alice\n").encode("ascii")
+        cases = {
+            "stray NUL first": b"\x00\x01\n" + line,
+            "UTF-8 after UTF-16": "first\n".encode("utf-16") + line,
+        }
+        for label, data in cases.items():
+            with self.subTest(label=label):
+                self.assertEqual(self.scan_bytes(data), [(2, "personal home path")])
+
+    def test_binary_suffix_passes(self):
+        self.assertEqual(self.scan_bytes(("/home/" + "alice").encode("utf-16-le"), "image.png"), [])
+
+    def test_escaped_and_encoded_posix_paths_fail(self):
+        home = "home/" + "alice"
+        users = "Users/" + "alice"
+        cases = (
+            "\\/c\\/" + "Users\\/alice",
+            "\\/mnt\\/c\\/" + "Users\\/alice",
+            "\\/home\\/" + "alice",
+            "\\/Users\\/" + "alice",
+            "a\\n/c/" + users,
+            "a\\r/" + users,
+            "a\\t/" + users,
+            "/cygdrive/c/" + users,
+            "/host_mnt/c/" + users,
+            "/run/desktop/mnt/host/c/" + users,
+            "/System/Volumes/Data/" + users,
+            "file:///c%3A/" + users,
+            "%2F" + home,
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                self.assertEqual(len(kinds(sample)), 1)
+
+    def test_other_spellings_fail(self):
+        bs = "\\"
+        cases = (
+            "HOMEPATH=" + bs + "Users" + bs + "alice",
+            bs * 2 + "host" + bs + "Users" + bs + "alice",
+            bs * 2 + "wsl.localhost" + bs + "Ubuntu" + bs + "home" + bs + "alice",
+            bs * 2 + "wsl$" + bs + "Ubuntu" + bs + "home" + bs + "alice",
+            "C--" + "Users-alice-repo",
+            "projects/-" + "home-alice-repo",
+            "/home/" + "Émile",
+            "/Users/" + "łukasz",
+            "C:" + bs + "Users" + bs + "Émile",
+            "/c/" + "Users/łukasz",
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                self.assertEqual(len(kinds(sample)), 1)
+        self.assertEqual(kinds("smart-home-assistant-repo and --home-dir-x"), [])
+        self.assertEqual(kinds("<\\/root>"), [])
 
     def test_macos_home_fails(self):
         self.assertIn("personal home path", kinds("/Users/" + "alice/config.json"))

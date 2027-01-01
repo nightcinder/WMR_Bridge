@@ -25,19 +25,18 @@ PRIVATE_IP = re.compile(
 )
 CIDR_SUFFIX = re.compile(r"/(\d{1,2})(?![0-9A-Za-z_/-]|\.[0-9A-Za-z])")
 DOC_IP_PREFIXES = ("192.0.2.", "198.51.100.", "203.0.113.", "127.", "0.0.0.0")
-# Also matches escaped forms: any number of backslashes, "\/", "\:" and a drive letter right after "\n".
-WINDOWS_HOME = re.compile(
-    r"(?:\b|(?<=\\[nrt]))[A-Za-z]\\*:(?:\\+/?|/)Users(?:\\+/?|/)([A-Za-z0-9_][A-Za-z0-9._-]*)",
-    re.IGNORECASE,
-)
-# The same folder as Git Bash (/c/Users) and WSL (/mnt/c/Users) write it.
+# The path patterns below see a line after unescape(), so they only spell the plain forms.
+# With a drive letter, or from a bare backslash (no drive, and UNC shares).
+WINDOWS_HOME = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\)Users[\\/](\w[\w.-]*)", re.IGNORECASE)
+# The same folder as Git Bash, WSL, Cygwin and Docker Desktop write it.
 POSIX_DRIVE_HOME = re.compile(
-    r"(?:/mnt/|(?<![A-Za-z0-9_.)}~-])/)[a-z]/Users/([A-Za-z0-9_][A-Za-z0-9._-]*)",
+    r"(?:/(?:mnt|cygdrive|host_mnt|run/desktop/mnt/host)/|(?<![A-Za-z0-9_.)}~-])/)[a-z]/Users/(\w[\w.-]*)",
     re.IGNORECASE,
 )
-UNIX_HOME = re.compile(
-    r"(?:/home|(?<![A-Za-z0-9_.)}~-])/Users)/([A-Za-z0-9_][A-Za-z0-9._-]*)"
-)
+UNIX_HOME = re.compile(r"(?:/home|(?:/System/Volumes/Data|(?<![A-Za-z0-9_.)}~-]))/Users)/(\w[\w.-]*)")
+WSL_UNC_HOME = re.compile(r"\\wsl(?:\.localhost|\$)\\[^\\]+\\home\\(\w[\w.-]*)", re.IGNORECASE)
+# A home folder flattened into one directory name, as agent transcript folders are.
+SLUG_HOME = re.compile(r"(?:\b[A-Za-z]--Users|(?<![\w-])-(?:home|Users))-(\w+)(?=-)")
 ROOT_HOME = re.compile(r"(?<![A-Za-z0-9_.)}~-])/root(?:/[A-Za-z0-9._-]+|(?![A-Za-z0-9_.-]))")
 ALLOWED_USERS = {"user", "users", "example", "runner", "public"}
 TOKEN = re.compile(
@@ -46,20 +45,34 @@ TOKEN = re.compile(
 )
 
 
-def text_views(path, data):
-    """Return the decodings of one file to scan; none for a binary suffix.
+def scan_data(data):
+    """Return (line number, kind, matched text) for one file's bytes.
 
-    A NUL byte in the first 8 KiB means the file is not UTF-8 text. Any file with a NUL is also read as
-    UTF-16 in both byte orders, which needs no BOM and finds UTF-16 appended to a UTF-8 file.
+    A file with a NUL byte is read line by line as UTF-8 and as UTF-16 in both byte orders and at both
+    alignments. That needs no BOM and covers files that mix the two.
     """
-    if path.lower().endswith(BINARY_SUFFIXES):
-        return []
-    views = []
-    if b"\x00" not in data[:8192]:
-        views.append(data.decode("utf-8", "replace"))
-    if b"\x00" in data:
-        views.extend(data.decode(enc, "replace") for enc in ("utf-16-le", "utf-16-be"))
-    return views
+    if b"\x00" not in data:
+        return list(scan_text(data.decode("utf-8", "replace")))
+    findings = []
+    for lineno, raw in enumerate(data.split(b"\n"), 1):
+        views = [raw.decode("utf-8", "replace")]
+        views += [raw[start:].decode(enc, "replace") for start in (0, 1) for enc in ("utf-16-le", "utf-16-be")]
+        found = dict.fromkeys((kind, text) for view in views for _, kind, text in scan_text(view))
+        # A misaligned view can lose the first character of a match; keep only the whole one.
+        findings.extend(
+            (lineno, kind, text)
+            for kind, text in found
+            if not any(k == kind and text != other and text in other for k, other in found)
+        )
+    return findings
+
+
+def unescape(line):
+    """Undo the escaping and percent-encoding that hide a path's separators."""
+    line = re.sub(r"%(3A|5C|2F)", lambda m: chr(int(m.group(1), 16)), line, flags=re.IGNORECASE)
+    line = re.sub(r"\\+", r"\\", line).replace("\\:", ":").replace("\\/", "/")
+    # A written "\n" right before a path would otherwise count as part of the word in front of it.
+    return re.sub(r"\\[nrt](?=/|\\Users|[A-Za-z]:)", " ", line)
 
 
 def _is_cidr_network(line, match):
@@ -88,26 +101,31 @@ def scan_text(text):
             if _is_cidr_network(line, m):
                 continue
             yield lineno, "private IPv4 address", ip
+        plain = unescape(line)
         win_spans = []
-        for m in WINDOWS_HOME.finditer(line):
+        for m in WINDOWS_HOME.finditer(plain):
             win_spans.append(m.span())
             if m.group(1).lower() not in ALLOWED_USERS:
                 yield lineno, "personal Windows home path", m.group(0)
-        for m in POSIX_DRIVE_HOME.finditer(line):
+        for pattern in (POSIX_DRIVE_HOME, WSL_UNC_HOME):
+            for m in pattern.finditer(plain):
+                if m.group(1).lower() not in ALLOWED_USERS:
+                    yield lineno, "personal Windows home path", m.group(0)
+        for m in SLUG_HOME.finditer(plain):
             if m.group(1).lower() not in ALLOWED_USERS:
-                yield lineno, "personal Windows home path", m.group(0)
-        for m in UNIX_HOME.finditer(line):
+                yield lineno, "personal home path", m.group(0)
+        for m in UNIX_HOME.finditer(plain):
             if any(ws <= m.start() and m.end() <= we for ws, we in win_spans):
                 continue
             if m.group(1).lower() not in ALLOWED_USERS:
                 yield lineno, "personal home path", m.group(0)
-        for m in ROOT_HOME.finditer(line):
+        for m in ROOT_HOME.finditer(plain):
             # Skip XML/HTML closing tags like </root>.
             if (
                 m.group(0) == "/" + "root"
                 and m.start() > 0
-                and line[m.start() - 1] == "<"
-                and line[m.end():m.end() + 1] == ">"
+                and plain[m.start() - 1] == "<"
+                and plain[m.end():m.end() + 1] == ">"
             ):
                 continue
             yield lineno, "personal home path", m.group(0)
@@ -135,12 +153,11 @@ def git_files():
 def scan_paths(paths):
     findings = []
     for path in paths:
-        if not os.path.isfile(path):
+        if path.lower().endswith(BINARY_SUFFIXES) or not os.path.isfile(path):
             continue
         with open(path, "rb") as fh:
             data = fh.read()
-        found = [f for view in text_views(path, data) for f in scan_text(view)]
-        findings.extend((path, *f) for f in dict.fromkeys(found))
+        findings.extend((path, *f) for f in scan_data(data))
     return findings
 
 
