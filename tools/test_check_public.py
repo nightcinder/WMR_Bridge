@@ -7,6 +7,7 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -75,6 +76,70 @@ class PublicDataTests(unittest.TestCase):
             kinds("C:/Users" + "/Alice/file.txt"),
             ["personal Windows home path"],
         )
+
+    def test_git_bash_and_wsl_windows_home_fails(self):
+        cases = (
+            "/c/" + "Users/alice/file.txt",
+            "/mnt/c/" + "Users/alice/file.txt",
+            "/mnt/d/" + "users/alice",
+            "file:///c/" + "Users/alice",
+            "cd ${WSL}/mnt/c/" + "Users/alice",
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                self.assertEqual(kinds(sample), ["personal Windows home path"])
+
+    def test_escaped_windows_home_fails(self):
+        two = "\\" * 2
+        four = "\\" * 4
+        cases = (
+            "C:" + two + "Users" + two + "alice",
+            "C:" + four + "Users" + four + "alice",
+            "C:\\/" + "Users\\/alice",
+            "C\\:" + two + "Users" + two + "alice",
+            "log:\\nC:" + two + "Users" + two + "alice",
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                self.assertEqual(kinds(sample), ["personal Windows home path"])
+
+    def test_new_path_forms_keep_placeholders(self):
+        self.assertEqual(kinds("/c/Users/<user>/file.txt"), [])
+        self.assertEqual(kinds("/mnt/c/Users/Public/file.txt"), [])
+        self.assertEqual(kinds("C:" + "\\" * 4 + "Users" + "\\" * 4 + "<user>"), [])
+        self.assertEqual(kinds("https://api.example.com/v/users/alice"), [])
+
+    def scan_bytes(self, data, name="sample.txt"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, name)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            return [(line, kind) for _, line, kind, _ in check_public.scan_paths([path])]
+
+    def test_utf16_file_fails(self):
+        text = "first line\r\nC:\\Users" + "\\alice\\file.txt\r\n"
+        expected = [(2, "personal Windows home path")]
+        cases = {
+            "LE with BOM": b"\xff\xfe" + text.encode("utf-16-le"),
+            "BE with BOM": b"\xfe\xff" + text.encode("utf-16-be"),
+            "LE without BOM": text.encode("utf-16-le"),
+            "BE without BOM": text.encode("utf-16-be"),
+        }
+        for label, data in cases.items():
+            with self.subTest(label=label):
+                self.assertEqual(self.scan_bytes(data), expected)
+
+    def test_utf16_appended_to_utf8_fails(self):
+        head = b"plain text\n" * 1000
+        tail = ("\nsee /home/" + "alice\n").encode("utf-16-le")
+        for data in (head + tail, head + b"x" + tail):
+            with self.subTest(size=len(data)):
+                self.assertIn("personal home path", [kind for _, kind in self.scan_bytes(data)])
+
+    def test_binary_files_pass(self):
+        path = "/home/" + "alice"
+        self.assertEqual(self.scan_bytes(b"\x00\x01" + path.encode("ascii")), [])
+        self.assertEqual(self.scan_bytes(path.encode("utf-16-le"), "image.png"), [])
 
     def test_macos_home_fails(self):
         self.assertIn("personal home path", kinds("/Users/" + "alice/config.json"))

@@ -5,8 +5,8 @@ Usage:
   python3 tools/check_public.py [path ...]     (default: every git-tracked file)
 
 Fails on private IPv4 addresses (except the RFC 5737 documentation ranges, loopback and CIDR network
-ranges), personal home paths and credential-looking strings. Binary files are skipped. The exit status
-is 1 on any finding and 2 on scanner/git error.
+ranges), personal home paths and credential-looking strings. UTF-8 and UTF-16 text is read; files with a
+binary suffix are skipped. The exit status is 1 on any finding and 2 on scanner/git error.
 """
 import argparse
 import ipaddress
@@ -25,8 +25,14 @@ PRIVATE_IP = re.compile(
 )
 CIDR_SUFFIX = re.compile(r"/(\d{1,2})(?![0-9A-Za-z_/-]|\.[0-9A-Za-z])")
 DOC_IP_PREFIXES = ("192.0.2.", "198.51.100.", "203.0.113.", "127.", "0.0.0.0")
+# Also matches escaped forms: any number of backslashes, "\/", "\:" and a drive letter right after "\n".
 WINDOWS_HOME = re.compile(
-    r"\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)([A-Za-z0-9_][A-Za-z0-9._-]*)",
+    r"(?:\b|(?<=\\[nrt]))[A-Za-z]\\*:(?:\\+/?|/)Users(?:\\+/?|/)([A-Za-z0-9_][A-Za-z0-9._-]*)",
+    re.IGNORECASE,
+)
+# The same folder as Git Bash (/c/Users) and WSL (/mnt/c/Users) write it.
+POSIX_DRIVE_HOME = re.compile(
+    r"(?:/mnt/|(?<![A-Za-z0-9_.)}~-])/)[a-z]/Users/([A-Za-z0-9_][A-Za-z0-9._-]*)",
     re.IGNORECASE,
 )
 UNIX_HOME = re.compile(
@@ -40,10 +46,20 @@ TOKEN = re.compile(
 )
 
 
-def is_text(path, data):
+def text_views(path, data):
+    """Return the decodings of one file to scan; none for a binary suffix.
+
+    A NUL byte in the first 8 KiB means the file is not UTF-8 text. Any file with a NUL is also read as
+    UTF-16 in both byte orders, which needs no BOM and finds UTF-16 appended to a UTF-8 file.
+    """
     if path.lower().endswith(BINARY_SUFFIXES):
-        return False
-    return b"\x00" not in data[:8192]
+        return []
+    views = []
+    if b"\x00" not in data[:8192]:
+        views.append(data.decode("utf-8", "replace"))
+    if b"\x00" in data:
+        views.extend(data.decode(enc, "replace") for enc in ("utf-16-le", "utf-16-be"))
+    return views
 
 
 def _is_cidr_network(line, match):
@@ -75,6 +91,9 @@ def scan_text(text):
         win_spans = []
         for m in WINDOWS_HOME.finditer(line):
             win_spans.append(m.span())
+            if m.group(1).lower() not in ALLOWED_USERS:
+                yield lineno, "personal Windows home path", m.group(0)
+        for m in POSIX_DRIVE_HOME.finditer(line):
             if m.group(1).lower() not in ALLOWED_USERS:
                 yield lineno, "personal Windows home path", m.group(0)
         for m in UNIX_HOME.finditer(line):
@@ -120,10 +139,8 @@ def scan_paths(paths):
             continue
         with open(path, "rb") as fh:
             data = fh.read()
-        if not is_text(path, data):
-            continue
-        for lineno, kind, text in scan_text(data.decode("utf-8", "replace")):
-            findings.append((path, lineno, kind, text))
+        found = [f for view in text_views(path, data) for f in scan_text(view)]
+        findings.extend((path, *f) for f in dict.fromkeys(found))
     return findings
 
 
