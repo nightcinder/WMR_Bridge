@@ -712,32 +712,55 @@ def test_release_job_signs_checksums():
           "the release job signs with the configured secret")
 
 
+def signing_key_readers(workflow):
+    """Map each job that can read the signing key to its body.
+
+    A job can also reach the key without naming it: `secrets: inherit`, the
+    whole `secrets` context, or a computed index. Those count as readers.
+    """
+    reads = re.compile(r"MINISIGN_SECRET_KEY|secrets:\s*[\"']?inherit"
+                       r"|\bsecrets\b(?!\s*[.:])(?=[^{}]*\}\})", re.I)
+    code = re.sub(r"(?m)^\s*#.*$", "", workflow)
+    head, jobs = re.split(r"(?m)^jobs:.*$", code, maxsplit=1)
+    parts = re.split(r"(?m)^  [\"']?([\w-]+)[\"']?[ ]*:[ ]*(?:#.*)?$", jobs)
+    bodies = [("(outside the jobs)", head + parts[0])]
+    bodies += zip(parts[1::2], parts[2::2])
+    return {job: body for job, body in bodies if reads.search(body)}
+
+
 def test_signing_key_is_read_only_in_its_environment():
     directory = os.path.join(HERE, "..", ".github", "workflows")
-    readers = []
+    readers = {}
     for name in sorted(os.listdir(directory)):
         with open(os.path.join(directory, name), encoding="utf-8") as fh:
-            workflow = fh.read()
-        if "MINISIGN_SECRET_KEY" not in workflow:
-            continue
-        head, jobs = workflow.split("\njobs:\n", 1)
-        check("MINISIGN_SECRET_KEY" not in head,
-              "%s does not read the signing key outside a job" % name)
-        parts = re.split(r"(?m)^  ([\w-]+):[ ]*$", jobs)
-        for job, body in zip(parts[1::2], parts[2::2]):
-            if "MINISIGN_SECRET_KEY" not in body:
-                continue
-            readers.append("%s:%s" % (name, job))
-            check("\n    environment: release-signing\n" in body,
-                  "%s:%s reads the signing key from its environment"
-                  % (name, job))
-    check(readers == ["firmware.yml:release", "host-tests.yml:signing-test"],
-          "only the release and the signing test read the signing key")
-    path = os.path.join(directory, "host-tests.yml")
-    with open(path, encoding="utf-8") as fh:
-        signing = fh.read().split("\n  signing-test:", 1)[1]
-    check("\n    if: github.event_name == 'push'\n" in signing,
+            for job, body in signing_key_readers(fh.read()).items():
+                readers["%s:%s" % (name, job)] = body
+    check(sorted(readers) == ["firmware.yml:release",
+                              "host-tests.yml:signing-test"],
+          "only the release and the signing test can read the signing key")
+    for job, body in readers.items():
+        check("\n    environment: release-signing\n" in body,
+              "%s takes the signing key from its environment" % job)
+    check("\n    if: github.event_name == 'push'\n"
+          in readers.get("host-tests.yml:signing-test", ""),
           "the signing test skips pull requests, which the environment refuses")
+
+
+def test_signing_key_readers_finds_indirect_reads():
+    base = "on: push\njobs:\n  first:\n    runs-on: x\n%s\n    steps: []\n%s\n"
+    for read in ("    env: {K: '${{ secrets.minisign_secret_key }}'}",
+                 "    env: {K: '${{ toJSON(secrets) }}'}",
+                 "    env: {K: '${{ secrets[matrix.name] }}'}",
+                 "    secrets: inherit",
+                 "    secrets: 'inherit'"):
+        for key in ("other:", "'other':", '"other": # note'):
+            found = signing_key_readers(base % ("  " + key, read))
+            check(list(found) == ["other"], "finds%s under %s" % (read[3:], key))
+    plain = base % ("  other:", "    env: {K: '${{ secrets.OTHER_TOKEN }}'}")
+    check(signing_key_readers(plain) == {}, "another secret is not the key")
+    top = "env: {K: '${{ toJSON(secrets) }}'}\n" + plain
+    check(list(signing_key_readers(top)) == ["(outside the jobs)"],
+          "finds a read outside the jobs")
 
 
 def main():
