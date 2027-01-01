@@ -345,7 +345,7 @@ Pull requests run these GitHub Actions workflows:
 | `lint` | clang-tidy, ruff, shellcheck, actionlint |
 | `codeql` | CodeQL analysis for C and Python |
 
-`firmware-cache` warms the ESP-IDF compiler cache on `main` every week.
+`firmware-cache` warms the ESP-IDF compiler cache on `main` every Monday.
 
 Run the host tests locally:
 

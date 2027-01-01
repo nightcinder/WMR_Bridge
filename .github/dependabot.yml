@@ -8,8 +8,10 @@ updates:
     schedule:
       interval: weekly
 
-  # Workflow actions are pinned to major tags, so Dependabot keeps them current
-  # one grouped PR at a time instead of one PR per action.
+  # Most workflow actions are pinned to a major tag. lint.yml, pullfrog.yml and
+  # the release step in firmware.yml pin a commit SHA with the version in a
+  # comment. Dependabot updates both kinds, and the group below puts every
+  # action update into one PR per weekly run instead of one PR per action.
   - package-ecosystem: github-actions
     directory: /
     schedule:
