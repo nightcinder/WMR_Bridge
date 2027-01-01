@@ -19,9 +19,10 @@ permissions:
 
 # A newer push cancels the older run on a pull request only. Every other run gets
 # its own group: in a shared group GitHub also drops a run that is still queued,
-# and each commit on `main` has to run to the end.
+# and each commit on `main` has to run to the end. Tag runs share a group per
+# tag without cancelling, so a re-pushed tag publishes after the run it replaces.
 concurrency:
-  group: firmware-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: firmware-${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

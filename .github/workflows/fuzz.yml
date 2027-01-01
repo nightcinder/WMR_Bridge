@@ -80,7 +80,7 @@ jobs:
           # case is always present; libFuzzer adds whatever it discovers.
           mkdir -p "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/artifacts"
           cp fuzz/corpus/"${{ matrix.target }}"/* "$RUNNER_TEMP/corpus/"
-          ls -l "$RUNNER_TEMP/corpus" | head -5
+          find "$RUNNER_TEMP/corpus" -maxdepth 1 -type f | head -5
           ./build-fuzz/"fuzz_${{ matrix.target }}" \
             -max_total_time="$FUZZ_SECONDS" \
             -timeout=30 \
