@@ -8,10 +8,10 @@ updates:
     schedule:
       interval: weekly
 
-  # Most workflow actions are pinned to a major tag. lint.yml, pullfrog.yml and
-  # the release step in firmware.yml pin a commit SHA with the version in a
-  # comment. The group below puts all action updates into one PR per weekly run
-  # instead of one PR per action.
+  # Most workflow actions are pinned to a major tag. lint.yml, pullfrog.yml
+  # (except pullfrog/pullfrog@v0) and the release step in firmware.yml pin a
+  # commit SHA with the version in a comment. The group below puts all action
+  # updates into one PR per weekly run instead of one PR per action.
   - package-ecosystem: github-actions
     directory: /
     schedule:
